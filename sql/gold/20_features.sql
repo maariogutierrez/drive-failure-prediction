@@ -20,16 +20,13 @@
 CREATE OR REPLACE TEMP TABLE gold_features AS
 WITH
 
-hist AS (
-    SELECT
-        date, serial_number, model_clean, manufacturer, capacity_tb, power_on_hours,
-        smart_5_raw, smart_187_raw, smart_188_raw, smart_197_raw, smart_198_raw,
-        smart_1_raw, smart_7_raw, smart_10_raw, smart_12_raw, smart_184_raw, smart_189_raw,
-        smart_190_raw, smart_192_raw, smart_193_raw, smart_194_raw, smart_199_raw,
-        smart_240_raw, smart_241_raw, smart_242_raw,
-        is_missing_smart_5, is_missing_smart_9, is_missing_smart_187, is_missing_smart_188,
-        is_missing_smart_197, is_missing_smart_198,
-        flag_capacity_invalid, flag_poh_invalid
+-- Narrow history (key + the 5 critical attributes) for the look-back window.
+-- Dynamics are computed on this narrow table and joined back to the wide month
+-- rows once: carrying all columns through window sorts and ASOF joins is ~10x
+-- slower.
+crit AS (
+    SELECT serial_number, date,
+           smart_5_raw, smart_187_raw, smart_188_raw, smart_197_raw, smart_198_raw
     FROM {{ silver }}
     WHERE date BETWEEN {{ lookback_start }} AND {{ end }}
 ),
@@ -46,7 +43,7 @@ rolling AS (
             (COLUMNS('^(smart_(5|187|188|197|198))_raw$')
                 > lag(COLUMNS('^(smart_(5|187|188|197|198))_raw$')) OVER w_order)::INTEGER
         END AS '\1_inc'
-    FROM hist
+    FROM crit
     WINDOW
         w_order AS (PARTITION BY serial_number ORDER BY date),
         w7      AS (PARTITION BY serial_number ORDER BY date
@@ -66,16 +63,16 @@ increases AS (
                    RANGE BETWEEN INTERVAL 29 DAY PRECEDING AND CURRENT ROW)
 ),
 
-month_rows AS (
+month_dyn AS (
     SELECT * FROM increases WHERE date BETWEEN {{ start }} AND {{ end }}
 ),
 
 -- Deltas: value at t minus the value at the latest row with date <= t - k.
 -- ASOF picks that row; it must lie within the look-back ({{ lookback_days }}
 -- days before t), otherwise the delta is NULL.
-with_deltas AS (
+dynamics AS (
     SELECT
-        m.*,
+        m.* EXCLUDE (smart_5_raw, smart_187_raw, smart_188_raw, smart_197_raw, smart_198_raw),
         CASE WHEN p1.date  >= m.date - {{ lookback_days }} THEN m.smart_5_raw   - p1.smart_5_raw   END AS smart_5_delta_1d,
         CASE WHEN p7.date  >= m.date - {{ lookback_days }} THEN m.smart_5_raw   - p7.smart_5_raw   END AS smart_5_delta_7d,
         CASE WHEN p30.date >= m.date - {{ lookback_days }} THEN m.smart_5_raw   - p30.smart_5_raw  END AS smart_5_delta_30d,
@@ -91,10 +88,29 @@ with_deltas AS (
         CASE WHEN p1.date  >= m.date - {{ lookback_days }} THEN m.smart_198_raw - p1.smart_198_raw END AS smart_198_delta_1d,
         CASE WHEN p7.date  >= m.date - {{ lookback_days }} THEN m.smart_198_raw - p7.smart_198_raw END AS smart_198_delta_7d,
         CASE WHEN p30.date >= m.date - {{ lookback_days }} THEN m.smart_198_raw - p30.smart_198_raw END AS smart_198_delta_30d
-    FROM month_rows m
-    ASOF LEFT JOIN hist p1  ON m.serial_number = p1.serial_number  AND m.date - 1  >= p1.date
-    ASOF LEFT JOIN hist p7  ON m.serial_number = p7.serial_number  AND m.date - 7  >= p7.date
-    ASOF LEFT JOIN hist p30 ON m.serial_number = p30.serial_number AND m.date - 30 >= p30.date
+    FROM month_dyn m
+    ASOF LEFT JOIN crit p1  ON m.serial_number = p1.serial_number  AND m.date - 1  >= p1.date
+    ASOF LEFT JOIN crit p7  ON m.serial_number = p7.serial_number  AND m.date - 7  >= p7.date
+    ASOF LEFT JOIN crit p30 ON m.serial_number = p30.serial_number AND m.date - 30 >= p30.date
+),
+
+-- The wide rows of month M (one per serial_number x date).
+month_rows AS (
+    SELECT
+        date, serial_number, model_clean, manufacturer, capacity_tb, power_on_hours,
+        smart_5_raw, smart_187_raw, smart_188_raw, smart_197_raw, smart_198_raw,
+        smart_1_raw, smart_7_raw, smart_10_raw, smart_12_raw, smart_184_raw, smart_189_raw,
+        smart_190_raw, smart_192_raw, smart_193_raw, smart_194_raw, smart_199_raw,
+        smart_240_raw, smart_241_raw, smart_242_raw,
+        is_missing_smart_5, is_missing_smart_9, is_missing_smart_187, is_missing_smart_188,
+        is_missing_smart_197, is_missing_smart_198,
+        flag_capacity_invalid, flag_poh_invalid
+    FROM {{ silver }}
+    WHERE date BETWEEN {{ start }} AND {{ end }}
+),
+
+d AS (
+    SELECT * FROM month_rows JOIN dynamics USING (serial_number, date)
 )
 
 SELECT
@@ -149,5 +165,5 @@ SELECT
     COLUMNS('^is_missing_smart_'),
     d.flag_capacity_invalid,
     d.flag_poh_invalid
-FROM with_deltas d
+FROM d
 LEFT JOIN smart_first_nonzero f USING (serial_number);

@@ -35,7 +35,14 @@ def render(sql: str, params: dict[str, Any]) -> str:
     missing = sorted({m for m in _PLACEHOLDER.findall(sql) if m not in params})
     if missing:
         raise KeyError(f"SQL parameters not provided: {missing}")
-    return _PLACEHOLDER.sub(lambda m: str(params[m.group(1)]), sql)
+    out = []
+    for line in sql.splitlines(keepends=True):
+        if line.lstrip().startswith("--"):
+            # never inject values into comments (a multi-line value would escape the comment)
+            out.append(_PLACEHOLDER.sub(lambda m: f"<{m.group(1)}>", line))
+        else:
+            out.append(_PLACEHOLDER.sub(lambda m: str(params[m.group(1)]), line))
+    return "".join(out)
 
 
 def load(relpath: str) -> str:

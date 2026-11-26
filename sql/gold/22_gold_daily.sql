@@ -9,12 +9,6 @@
 -- =============================================================================
 CREATE OR REPLACE TEMP TABLE gold_daily AS
 SELECT
-    f.*,
-    l.days_to_failure,
-    l.label_status,
-    l.label_fail_30d,
-    l.label_fail_14d,
-    l.label_fail_7d,
+    *,
     {{ split_case }} AS split
-FROM gold_features f
-JOIN gold_labels l USING (serial_number, date);
+FROM gold_labels;

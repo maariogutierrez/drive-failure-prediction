@@ -69,6 +69,8 @@ def test_render_requires_all_params():
     assert render("SELECT {{ a }} + {{b}}", {"a": 1, "b": 2}) == "SELECT 1 + 2"
     with pytest.raises(KeyError):
         render("SELECT {{ a }}", {})
+    # values are never injected into comments
+    assert render("-- uses {{ a }}\nSELECT {{ a }}", {"a": "1,\n2"}) == "-- uses <a>\nSELECT 1,\n2"
 
 
 def test_months_and_split_case(cfg):

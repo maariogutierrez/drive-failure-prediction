@@ -373,7 +373,7 @@ class Pipeline:
                    "built_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
                    "git_commit": self.lin.data["git"]["commit"]}
             write_partition(con, "gold_daily", self.p["gold_daily"], m_start, man)
-            con.execute("DROP TABLE gold_daily; DROP TABLE gold_labels; DROP TABLE gold_features")
+            con.execute("DROP TABLE gold_daily; DROP VIEW gold_labels; DROP TABLE gold_features")
             took = round(time.perf_counter() - t0, 1)
             self.lin.data["row_counts"]["gold"][key] = rows
             self.lin.data["timings_s"][f"gold_{key}"] = took
