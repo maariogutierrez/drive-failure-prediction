@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import datetime as dt
+from typing import Annotated, Any
+
 import typer
 
 from drive_failure.config import load_pipeline_config
@@ -9,10 +12,83 @@ from drive_failure.config import load_pipeline_config
 app = typer.Typer(help="Drive failure prediction data pipeline (Bronze -> Silver -> Gold).",
                   no_args_is_help=True)
 
+StartOpt = Annotated[str | None, typer.Option(help="First date to read (YYYY-MM-DD).")]
+EndOpt = Annotated[str | None, typer.Option(help="Last date to read (YYYY-MM-DD).")]
+DevOpt = Annotated[bool, typer.Option("--dev", help="Dev range from pipeline.yaml "
+                                      "(read 2023-12-01 -> 2024-02-29, Gold for 2024-01).")]
+ForceOpt = Annotated[bool, typer.Option("--force", help="Rebuild months already built.")]
+
 
 @app.callback()
 def main() -> None:
     """Drive failure prediction data pipeline."""
+
+
+def _ranges(cfg: dict[str, Any], start: str | None, end: str | None, dev: bool):
+    from drive_failure.pipeline import d
+
+    if dev:
+        if start or end:
+            raise typer.BadParameter("--dev cannot be combined with --start/--end")
+        dv = cfg["dev"]
+        return d(dv["start"]), d(dv["end"]), d(dv["gold_start"]), d(dv["gold_end"])
+    s = d(start or cfg["range"]["start"])
+    e = d(end or cfg["range"]["end"])
+    if s > e:
+        raise typer.BadParameter(f"--start {s} is after --end {e}")
+    gs = max(s, d(cfg["gold_range"]["start"]))
+    ge = min(e, d(cfg["gold_range"]["end"]))
+    return s, e, gs, ge
+
+
+def _run(command: str, start: str | None, end: str | None, dev: bool, force: bool,
+         steps: tuple[str, ...]) -> None:
+    from drive_failure.lineage import Lineage, current_cost_table
+    from drive_failure.pipeline import Pipeline, paths
+
+    cfg = load_pipeline_config()
+    s, e, gs, ge = _ranges(cfg, start, end, dev)
+    lin = Lineage(command + (" --dev" if dev else ""), paths(cfg)["runs"])
+    cost = current_cost_table(paths(cfg)["costs"], dt.date.today())
+    lin.data["cost_table"] = cost
+    pipe = None
+    try:
+        pipe = Pipeline(cfg, lin, s, e, gs, ge, force=force)
+        typer.echo(f"{command}: read {s} -> {e}; Gold {gs} -> {ge}; "
+                   f"snapshot {pipe.pin['snapshot_id']}")
+        if "silver" in steps:
+            pipe.run_silver()
+        if "gold" in steps:
+            if gs > ge:
+                typer.echo("No Gold months in this range.")
+            else:
+                pipe.run_gold()
+        if "summary" in steps and gs <= ge:
+            _print_table(pipe.run_summary(cost))
+    except Exception as exc:
+        qr = pipe.qr.as_list() if pipe else []
+        path = lin.write("failed", qr, f"{type(exc).__name__}: {exc}")
+        typer.secho(f"{command} FAILED: {type(exc).__name__}: {exc}", fg="red", err=True)
+        typer.echo(f"lineage: {path}")
+        raise typer.Exit(code=1) from exc
+    path = lin.write("success", pipe.qr.as_list())
+    warn = pipe.qr.failures(critical_only=False)
+    n = len(pipe.qr.results)
+    typer.echo(f"quality: {n - len(warn)}/{n} checks passed, {len(warn)} warning(s)")
+    for w in warn:
+        typer.secho(f"  WARNING [{w.layer}] {w.name}: {w.detail}", fg="yellow")
+    typer.echo(f"lineage: {path}")
+
+
+def _print_table(rows: list[tuple]) -> None:
+    def fmt(v: Any) -> str:
+        return f"{v:,}" if isinstance(v, int) else str(v)
+    cells = [[fmt(v) for v in r] for r in rows]
+    widths = [max(len(c[i]) for c in cells) for i in range(len(cells[0]))]
+    for i, r in enumerate(cells):
+        typer.echo("  ".join(c.rjust(w) for c, w in zip(r, widths, strict=True)))
+        if i == 0:
+            typer.echo("  ".join("-" * w for w in widths))
 
 
 @app.command("check-source")
@@ -26,6 +102,33 @@ def check_source() -> None:
     except Exception as e:  # noqa: BLE001 - show the exact error, never fall back to CSVs
         typer.secho(f"Source check FAILED: {type(e).__name__}: {e}", fg="red", err=True)
         raise typer.Exit(code=1) from e
+
+
+@app.command()
+def silver(start: StartOpt = None, end: EndOpt = None, dev: DevOpt = False,
+           force: ForceOpt = False) -> None:
+    """Bronze (remote) -> Silver, month by month, plus the whole-range Silver tables."""
+    _run("silver", start, end, dev, force, ("silver",))
+
+
+@app.command()
+def gold(start: StartOpt = None, end: EndOpt = None, dev: DevOpt = False,
+         force: ForceOpt = False) -> None:
+    """Silver -> Gold (features, labels, split), month by month."""
+    _run("gold", start, end, dev, force, ("gold",))
+
+
+@app.command()
+def build(start: StartOpt = None, end: EndOpt = None, dev: DevOpt = False,
+          force: ForceOpt = False) -> None:
+    """Silver + Gold + summary. Resumable: built months are skipped unless --force."""
+    _run("build", start, end, dev, force, ("silver", "gold", "summary"))
+
+
+@app.command()
+def summary(start: StartOpt = None, end: EndOpt = None, dev: DevOpt = False) -> None:
+    """Write data/gold/summary/ (per-split counts, KPI baseline) and print it."""
+    _run("summary", start, end, dev, False, ("summary",))
 
 
 if __name__ == "__main__":
