@@ -1,0 +1,39 @@
+[project]
+name = "drive-failure"
+version = "0.1.0"
+description = "Batch data pipeline (Bronze/Silver/Gold) for 30-day hard-drive failure prediction on Backblaze Drive Stats."
+readme = "README.md"
+authors = [{ name = "UPM Data Processes - Group 12" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "duckdb==2.0.1",
+    "pyarrow==26.0.1",
+    "python-dotenv==1.2.4",
+    "pyyaml==6.0.4",
+    "typer==0.29.3",
+]
+
+[project.scripts]
+dfp = "drive_failure.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["data: needs real local Silver/Gold data (skipped by default; run with -m data)"]
+addopts = "-m 'not data'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

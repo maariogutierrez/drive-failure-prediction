@@ -1,0 +1,15 @@
+# data and local state - never commit
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+runs/*
+!runs/README.md
+# secrets
+.env
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/

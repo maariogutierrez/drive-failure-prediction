@@ -1,0 +1,65 @@
+# Pipeline configuration. Every value the SQL or the CLI depends on lives here.
+
+source:
+  bucket: drivestats-iceberg
+  prefix: drivestats
+  endpoint: s3.us-west-004.backblazeb2.com
+  region: us-west-004
+  pinned: config/source.yaml          # written by `dfp check-source`
+
+# Full range read from Bronze.
+# 2023-12 = 30-day feature warm-up only; 2026-01 = label look-ahead only.
+range:
+  start: 2023-12-01
+  end: 2026-01-31
+
+# Gold is written only for these months (rows outside are never written to Gold).
+gold_range:
+  start: 2024-01-01
+  end: 2025-12-31
+
+# `dfp build --dev`: read 2023-12-01 -> 2024-02-29, write Gold for January 2024 only.
+dev:
+  start: 2023-12-01
+  end: 2024-02-29
+  gold_start: 2024-01-01
+  gold_end: 2024-01-31
+
+# Split by row date. purge/gap stop 30-day label windows crossing split boundaries.
+splits:
+  - {name: train, start: 2024-01-01, end: 2024-08-31}
+  - {name: purge, start: 2024-09-01, end: 2024-09-30}
+  - {name: val,   start: 2024-10-01, end: 2024-11-30}
+  - {name: gap,   start: 2024-12-01, end: 2024-12-31}
+  - {name: test,  start: 2025-01-01, end: 2025-12-31}
+
+labels:
+  horizon_days: 30                    # main label: label_fail_30d
+  sensitivity_horizons: [7, 14]       # label_fail_7d, label_fail_14d
+
+features:
+  lookback_days: 31                   # Silver read before month start, for features
+  lookahead_days: 30                  # Silver read after month end, for labels only
+
+quality:
+  # Impossible values -> NULL + flag (rows are never deleted)
+  max_power_on_hours: 131400          # 15 years * 8760 h
+  bronze_daily_count_tolerance: 0.10  # +-10% vs trailing 7-day average (warning only)
+
+duckdb:
+  memory_limit: 10GB
+  threads: 4
+  temp_directory: data/tmp
+  preserve_insertion_order: false
+
+paths:
+  silver: data/silver
+  gold: data/gold
+  runs: runs
+  cost_table_dir: config/costs
+
+# SMART attributes (read by name; a missing column becomes NULL with a warning).
+smart:
+  critical: [5, 187, 188, 197, 198]   # levels, flags, dynamics
+  key: [5, 9, 187, 188, 197, 198]     # Model B key set (raw + normalized read)
+  secondary: [1, 7, 10, 12, 184, 189, 190, 192, 193, 194, 199, 240, 241, 242]
