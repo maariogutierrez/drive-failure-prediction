@@ -57,7 +57,7 @@ def discover(con, cfg: dict[str, Any]) -> dict[str, Any]:
     src = cfg["source"]
     table_root = f"s3://{src['bucket']}/{src['prefix']}"
     listing = con.execute(
-        "SELECT file, size, last_modified FROM read_blob(?)",
+        "SELECT filename, size, last_modified FROM read_blob(?)",
         [f"{table_root}/metadata/*.metadata.json"],
     ).fetchall()
     if not listing:
@@ -225,11 +225,18 @@ def run(cfg: dict[str, Any], report_path: Path = REPORT_PATH) -> dict[str, Any]:
     md_rows = con.execute(f"SELECT * FROM iceberg_metadata({_sql_str(pin['metadata_path'])})")
     md_cols = [d[0] for d in md_rows.description]
     md = [dict(zip(md_cols, r, strict=True)) for r in md_rows.fetchall()]
-    data_files = [r for r in md if str(r.get("content", "DATA")).upper().startswith("DATA")
-                  and str(r.get("status", "")).upper() != "DELETED"]
+    status_counts: dict[str, int] = {}
+    for r in md:
+        key = f"{r.get('content')}/{r.get('status')}"
+        status_counts[key] = status_counts.get(key, 0) + 1
+    live = {r["file_path"]: r for r in md
+            if str(r.get("content", "DATA")).upper() == "DATA"
+            and str(r.get("status", "")).upper() != "DELETED"}
+    data_files = list(live.values())
     n_data_files = len(data_files)
     manifest_records = sum(int(r.get("record_count") or 0) for r in data_files)
-    sample_paths = [r.get("file_path") for r in data_files[:3]]
+    sample_paths = sorted(live)[:3]
+    files_in_perf_month = sum(1 for p in live if f"date_month={PERF_MONTH[0][:7]}" in p)
 
     # --- totals
     log("Counting all rows / min-max date ...")
@@ -295,7 +302,10 @@ def run(cfg: dict[str, Any], report_path: Path = REPORT_PATH) -> dict[str, Any]:
     out.append(f"- Rows (count(*)): **{_fmt(total_rows)}**; rows from manifests: "
                f"{_fmt(manifest_records)}")
     out.append(f"- Date range: **{min_d} -> {max_d}**")
-    out.append(f"- Data files (iceberg_metadata): **{_fmt(n_data_files)}**")
+    out.append(f"- Live data files (distinct paths in iceberg_metadata, status != DELETED): "
+               f"**{_fmt(n_data_files)}** (manifest entries by content/status: {status_counts})")
+    out.append(f"- Data files in partition `date_month={PERF_MONTH[0][:7]}`: "
+               f"{files_in_perf_month}")
     out.append(f"- Sample data file paths: {', '.join(f'`{p}`' for p in sample_paths)}")
     out.append(f"- Time for full count/min/max: {t_totals:.1f} s\n")
 
@@ -350,7 +360,8 @@ def run(cfg: dict[str, Any], report_path: Path = REPORT_PATH) -> dict[str, Any]:
     if touched:
         pruned = touched < n_data_files
         verdict = "works" if pruned else "does NOT work"
-        out.append(f"\nThe one-month query touched {touched} of {n_data_files} data files: "
+        out.append(f"\nThe one-month query touched {touched} of {n_data_files} data files "
+                   f"({files_in_perf_month} live files sit in that month's partition): "
                    f"partition/file pruning on `date` **{verdict}**.\n")
     else:
         out.append("\nFiles touched could not be measured from logs or the plan; see plan below.\n")

@@ -1,0 +1,8 @@
+# Pinned Backblaze Drive Stats Iceberg snapshot. Written by `dfp check-source`.
+# Every pipeline run reads exactly this metadata file.
+metadata_path: s3://drivestats-iceberg/drivestats/metadata/00262-ea189fed-9f09-4f09-8333-d56ff657a6d2.metadata.json
+snapshot_id: 4666226617427032226
+snapshot_timestamp: '2026-11-03T22:02:32.516000+00:00'
+format_version: 2
+allow_moved_paths: false
+discovered_at: '2026-11-26T21:02:41+00:00'
