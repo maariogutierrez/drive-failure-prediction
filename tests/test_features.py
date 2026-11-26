@@ -83,3 +83,11 @@ def test_no_leakage_future_rows_do_not_change_features(cfg):
     assert cols == cols2
     assert not set(cols) & {"label_status", "days_to_failure", "label_fail_30d"}
     assert got == expected
+
+
+def test_feature_types(gold):
+    types = dict(gold.execute("SELECT column_name, column_type FROM (DESCRIBE gold_features)"
+                              ).fetchall())
+    assert types["smart_5_n_increase_days_30d"] == "INTEGER"
+    assert types["n_critical_gt0"] == "INTEGER"
+    assert types["smart_5_delta_7d"] == "BIGINT"

@@ -56,7 +56,7 @@ rolling AS (
 increases AS (
     SELECT
         COLUMNS(lambda c: NOT suffix(c, '_inc')),   -- all columns except the helper *_inc
-        coalesce(sum(COLUMNS('^(smart_(5|187|188|197|198))_inc$')) OVER w30, 0)
+        CAST(coalesce(sum(COLUMNS('^(smart_(5|187|188|197|198))_inc$')) OVER w30, 0) AS INTEGER)
             AS '\1_n_increase_days_30d'
     FROM rolling
     WINDOW w30 AS (PARTITION BY serial_number ORDER BY date
