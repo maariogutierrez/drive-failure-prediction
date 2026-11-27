@@ -1,15 +1,22 @@
 [project]
 name = "drive-failure"
-version = "0.1.0"
-description = "Batch data pipeline (Bronze/Silver/Gold) for 30-day hard-drive failure prediction on Backblaze Drive Stats."
+version = "0.2.0"
+description = "Predicting hard-drive failures 30 days ahead on Backblaze Drive Stats: DuckDB Bronze/Silver/Gold pipeline + cost-aware ML models."
 readme = "README.md"
 authors = [{ name = "UPM Data Processes - Group 12" }]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "duckdb==2.0.1",
+    "joblib==1.6.0",
+    "lightgbm==4.7.0",
+    "matplotlib==3.11.2",
+    "mlflow==3.18.0",
+    "numpy==2.5.5",
+    "pandas==3.1.1",
     "pyarrow==26.0.1",
     "python-dotenv==1.2.4",
     "pyyaml==6.0.4",
+    "scikit-learn==1.9.1",
     "typer==0.29.3",
 ]
 

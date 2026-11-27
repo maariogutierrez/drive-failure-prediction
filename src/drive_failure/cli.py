@@ -19,9 +19,19 @@ DevOpt = Annotated[bool, typer.Option("--dev", help="Dev range from pipeline.yam
 ForceOpt = Annotated[bool, typer.Option("--force", help="Rebuild months already built.")]
 
 
+model_app = typer.Typer(help="WP3 modelling: sample, train, compare, select, test, report.",
+                        no_args_is_help=True)
+app.add_typer(model_app, name="model")
+
+
 @app.callback()
 def main() -> None:
     """Drive failure prediction data pipeline."""
+
+
+@model_app.callback()
+def model_main() -> None:
+    """WP3 modelling (config/modeling.yaml). Test data is touched only by `dfp model test`."""
 
 
 def _ranges(cfg: dict[str, Any], start: str | None, end: str | None, dev: bool):

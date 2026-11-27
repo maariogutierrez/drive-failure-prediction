@@ -1,0 +1,116 @@
+# WP3 modelling configuration (Task 3 candidates, Task 4 evaluation).
+# Single source of truth for feature sets, sampling, encoders, replay and grids.
+# Decisions D11-D23 in docs/decisions.md explain every value.
+
+seed: 42
+
+paths:
+  modeling: data/modeling          # training sample, encoders input, window facts
+  predictions: data/predictions    # <run_id>/{val,test}/year=/month=/part-0.parquet
+  models: models                   # one folder per candidate + selection.json
+  figures: docs/figures
+  mlruns: mlruns                   # MLflow local file store
+
+# D11 - training rows: all positives + a deterministic hash sample of negatives
+sample:
+  beta: 0.02                       # negative sampling rate (~1.4M of 68.7M negatives)
+  hash: md5                        # md5_number(serial_number || date) % 1_000_000 (D19)
+  hash_buckets: 1000000
+  # D21 - 10% of training DRIVES (md5 of serial) are held out for LightGBM early
+  # stopping only; every candidate trains on the other 90%. Val stays untouched.
+  es_holdout_pct: 10
+
+# D12 - feature sets. Model B = key set; Model A = Model B + secondary SMART raw.
+# Names are Gold columns (docs/data_dictionary.md) plus engineered train-only encodings.
+features:
+  categorical: [model_clean, manufacturer]
+  model_b:
+    identity: [model_clean, manufacturer, capacity_tb]
+    age: [power_on_hours, age_years]   # age_bucket is a reporting column, redundant with age_years
+    critical_levels: [smart_5_raw, smart_187_raw, smart_188_raw, smart_197_raw, smart_198_raw,
+                      smart_5_log1p, smart_187_log1p, smart_188_log1p, smart_197_log1p,
+                      smart_198_log1p]
+    warning_flags: [any_critical_gt0, n_critical_gt0]
+    dynamics: [smart_5_delta_1d, smart_5_delta_7d, smart_5_delta_30d, smart_5_max_7d,
+               smart_5_n_increase_days_30d, smart_5_days_since_first_nonzero,
+               smart_187_delta_1d, smart_187_delta_7d, smart_187_delta_30d, smart_187_max_7d,
+               smart_187_n_increase_days_30d, smart_187_days_since_first_nonzero,
+               smart_188_delta_1d, smart_188_delta_7d, smart_188_delta_30d, smart_188_max_7d,
+               smart_188_n_increase_days_30d, smart_188_days_since_first_nonzero,
+               smart_197_delta_1d, smart_197_delta_7d, smart_197_delta_30d, smart_197_max_7d,
+               smart_197_n_increase_days_30d, smart_197_days_since_first_nonzero,
+               smart_198_delta_1d, smart_198_delta_7d, smart_198_delta_30d, smart_198_max_7d,
+               smart_198_n_increase_days_30d, smart_198_days_since_first_nonzero]
+    missingness: [is_missing_smart_5, is_missing_smart_9, is_missing_smart_187,
+                  is_missing_smart_188, is_missing_smart_197, is_missing_smart_198]
+    quality_flags: [flag_capacity_invalid, flag_poh_invalid]
+    engineered: [model_train_afr]
+  model_a_extra:
+    secondary_raw: [smart_1_raw, smart_7_raw, smart_10_raw, smart_12_raw, smart_184_raw,
+                    smart_189_raw, smart_190_raw, smart_192_raw, smart_193_raw, smart_194_raw,
+                    smart_199_raw, smart_240_raw, smart_241_raw, smart_242_raw]
+  # LightGBM monotone +1 constraints (higher value -> never lower risk)
+  monotone_increasing: [smart_5_raw, smart_187_raw, smart_188_raw, smart_197_raw, smart_198_raw,
+                        smart_5_log1p, smart_187_log1p, smart_188_log1p, smart_197_log1p,
+                        smart_198_log1p, smart_5_max_7d, smart_187_max_7d, smart_188_max_7d,
+                        smart_197_max_7d, smart_198_max_7d, n_critical_gt0, any_critical_gt0]
+  # Leakage guard: these Gold columns are never features (roles label / label-only / identifier)
+  forbidden: [serial_number, date, split, year, month, days_to_failure, label_status,
+              label_fail_30d, label_fail_14d, label_fail_7d, last_seen, terminal_status,
+              first_failure_date, n_days_observed, flag_post_failure, failure]
+  forbidden_prefixes: [label_]
+
+# D12 / D20 - train-only target encoding of model_clean
+encoding:
+  unseen_category: __unseen__
+  afr_smoothing_drive_years: 500   # k: prior weight toward the fleet rate, in drive-years
+  afr_oof_folds: 5                 # out-of-fold by drive for TRAIN rows (D20)
+  logreg_top_models: 30            # one-hot model_clean top-30 (by train drive-days) + other
+
+# D14 - drive-level daily replay (D23: alerts for failures after the window cost $0)
+replay:
+  horizon_days: 30
+  min_lead_days: 1                 # L
+  sensitivity_lead_days: [3, 7]
+  eligible_status: [positive, negative, censored_removed, censored_period_end]
+
+# D15 - threshold search on val
+threshold:
+  quantiles: 200                   # of per-drive max scores
+  fine_points: 60                  # around the coarse optimum
+
+# D16 - bootstrap by drive
+bootstrap:
+  resamples: 1000
+  ci: 0.95
+
+# Candidates (Task 3). Small grids: a comparison, not a hyper-parameter hunt.
+candidates:
+  run_to_failure: {kind: never_alert}
+  smart_rule: {kind: rule, column: any_critical_gt0}
+  logreg_b:
+    kind: logreg
+    features: model_b
+    grid: {C: [0.01, 0.1, 1.0]}
+    max_iter: 2000
+    signed_log1p: true             # count-like inputs -> sign(x)*log1p(|x|) before scaling (D22)
+  rf_b:
+    kind: random_forest
+    features: model_b
+    n_estimators: 300
+    max_features: sqrt
+    grid: {min_samples_leaf: [50, 200]}
+  lgbm_b:
+    kind: lightgbm
+    features: model_b
+    learning_rate: 0.05
+    feature_fraction: 0.8
+    bagging_fraction: 0.8
+    bagging_freq: 1
+    num_boost_round: 3000
+    early_stopping_rounds: 100
+    grid: {num_leaves: [31, 63], min_child_samples: [200, 1000]}
+  lgbm_a:
+    kind: lightgbm
+    features: model_a
+    params_from: lgbm_b            # best lgbm_b grid point, all features

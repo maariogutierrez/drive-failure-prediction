@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,7 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PIPELINE_YAML = PROJECT_ROOT / "config" / "pipeline.yaml"
+MODELING_YAML = PROJECT_ROOT / "config" / "modeling.yaml"
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,15 @@ class Credentials:
 def load_pipeline_config(path: Path = PIPELINE_YAML) -> dict[str, Any]:
     with open(path) as f:
         return yaml.safe_load(f)
+
+
+def load_modeling_config(path: Path = MODELING_YAML) -> dict[str, Any]:
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def source_yaml_path(cfg: dict[str, Any]) -> Path:
