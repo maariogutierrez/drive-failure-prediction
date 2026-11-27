@@ -31,8 +31,8 @@ files of the runs that produced them are listed first.
 | --- | --- |
 | training sample (`dfp model sample`) | `runs/20261127T111146Z.json` |
 | training + val scoring (`dfp model train`) | `runs/20261127T112414Z.json`, `runs/20261127T112636Z.json`, `runs/20261127T112851Z.json`, `runs/20261127T121628Z.json` |
-| comparison + bootstrap (`dfp model compare`) | `runs/20261127T122134Z.json` |
-| selection (`dfp model select`) | `runs/20261127T122155Z.json` |
+| comparison + bootstrap (`dfp model compare`) | `runs/20261127T122503Z.json` |
+| selection (`dfp model select`) | `runs/20261127T122524Z.json` |
 <!-- END auto:sources -->
 
 `runs/20261127T112851Z.json` ends with status `failed`: its last grid point, LightGBM (A),
@@ -172,7 +172,7 @@ the caught failures are flagged less than 7 days ahead. The ranking does not cha
 | β (realized) | 0.01998 |
 | val cost | $1,013,400 [$941,685, $1,087,808] |
 | config sha256 | `1f83a38517ff…` |
-| git commit | `29edd95` (dirty tree) |
+| git commit | `0a2f6c3` |
 
 D16 checks (simpler models first):
 
