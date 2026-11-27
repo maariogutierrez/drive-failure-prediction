@@ -29,6 +29,7 @@ from drive_failure.modeling.replay import (
     Costs,
     Records,
     Window,
+    bootstrap,
     first_alert,
     replay,
     threshold_search,
@@ -335,4 +336,601 @@ def run_train(cfg, mcfg, lin: ModelLineage, candidates: list[str], force: bool) 
                          "tau": meta.get("tau"), "mlflow_run_id": meta.get("mlflow_run_id")})
             lin.write("running")
     con.close()
+
+
+# ===================================================================== compare
+BASELINES = ("run_to_failure", "smart_rule")
+
+
+def _ci_overlap(a: list[float], b: list[float]) -> bool:
+    return a[0] <= b[1] and b[0] <= a[1]
+
+
+def load_meta(mcfg, rid: str) -> dict[str, Any]:
+    return json.loads((data.model_paths(mcfg)["models"] / rid / "meta.json").read_text())
+
+
+def best_runs(mcfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out = {}
+    for cand in mcfg["candidates"]:
+        m = best_run(mcfg, cand)
+        if m is None:
+            raise RuntimeError(f"candidate {cand} not trained: run `dfp model train --all`")
+        out[cand] = m
+    return out
+
+
+def _outcomes(mcfg, rid: str, split: str) -> pd.DataFrame:
+    return pd.read_parquet(data.model_paths(mcfg)["models"] / rid / f"{split}_outcomes.parquet")
+
+
+def run_compare(cfg, mcfg, lin: ModelLineage) -> dict[str, Any]:
+    best = best_runs(mcfg)
+    outs = {c: _outcomes(mcfg, m["run_id"], "val") for c, m in best.items()}
+    ref = outs["run_to_failure"]
+    for c, o in outs.items():
+        if not (o["serial_number"].to_numpy() == ref["serial_number"].to_numpy()).all():
+            raise RuntimeError(f"{c}: val outcomes are not aligned with run_to_failure")
+    baseline = ref["baseline_cost"].to_numpy()
+    selectable = mcfg["selection"]["selectable"]
+    winner = min(selectable, key=lambda c: (best[c]["val"]["cost"], c))
+    diffs = [(winner, c) for c in best if c != winner]
+    bs = mcfg["bootstrap"]
+    ci = bootstrap({c: o["cost"].to_numpy() for c, o in outs.items()}, baseline,
+                   int(bs["resamples"]), int(mcfg["seed"]), float(bs["ci"]), diffs=diffs)
+    rows = []
+    for c, m in best.items():
+        s = m["val"]
+        rows.append({
+            "candidate": c, "run_id": m["run_id"], "params": m["params"],
+            "calibration": m.get("calibration", {}).get("method"), "tau": m.get("tau"),
+            "cost": s["cost"], "cost_ci": ci[c]["cost_ci"], "savings": s["savings"],
+            "savings_ci": ci[c]["savings_ci"], "savings_pct": s["savings_pct"],
+            "savings_pct_ci": ci[c]["savings_pct_ci"],
+            **{k: s[k] for k in ("tp", "early", "fp", "fn", "too_late", "neutral", "alerts",
+                                 "precision", "recall", "prevented_rate", "alerts_per_day",
+                                 "failures_in_window", "early_failing_in_window")},
+            "row_metrics": m.get("val_row_metrics"),
+            "train_s": m.get("timings_s", {}).get("train"),
+            "score_s_per_million_rows": m.get("score_seconds_per_million_rows"),
+            "cost_L": {k: v["cost"] for k, v in m.get("val_sensitivity", {}).items()},
+            "cost_at_bayes_tau": m.get("val_at_bayes_tau", {}).get("cost"),
+            "tau_bayes": m.get("tau_bayes"),
+        })
+    grid = []
+    for f in sorted(data.model_paths(mcfg)["models"].glob("*/meta.json")):
+        m = json.loads(f.read_text())
+        if "val" in m and m["candidate"] not in BASELINES:
+            grid.append({"candidate": m["candidate"], "run_id": m["run_id"],
+                         "params": m["params"], "cost": m["val"]["cost"], "tau": m["tau"],
+                         "calibration": m["calibration"]["method"],
+                         "pr_auc": m["val_row_metrics"]["pr_auc"],
+                         "best_iteration": m.get("model_info", {}).get("best_iteration"),
+                         "train_s": m["timings_s"].get("train")})
+    comparison = {"window": "val", "lowest_cost_selectable": winner, "rows": rows,
+                  "paired_differences": {k: v for k, v in ci.items() if " - " in k},
+                  "grid": grid, "bootstrap": {"resamples": int(bs["resamples"]),
+                                              "seed": int(mcfg["seed"]), "ci": float(bs["ci"]),
+                                              "unit": "drive"},
+                  "lineage_started_at": lin.data["started_at"]}
+    _json(comparison, data.model_paths(mcfg)["models"] / "comparison.json")
+    lin.data["modeling"]["comparison"] = {r["candidate"]: {"run_id": r["run_id"],
+                                                           "cost": r["cost"],
+                                                           "cost_ci": r["cost_ci"]}
+                                          for r in rows}
+    log_mlflow_run(lin, mcfg, "compare-val", params={"resamples": bs["resamples"]},
+                   metrics={f"{r['candidate']}_val_cost": r["cost"] for r in rows},
+                   tags={"stage": "compare"},
+                   artifacts=[data.model_paths(mcfg)["models"] / "comparison.json"])
+    typer.echo(f"{'candidate':15} {'cost':>12} {'95% CI':>25} {'savings':>9} "
+               f"{'TP':>5} {'early':>5} {'FP':>6} {'FN':>5} {'recall':>7} {'tau':>9}")
+    for r in rows:
+        tau = "-" if r["tau"] is None else f"{r['tau']:.4g}"
+        typer.echo(f"{r['candidate']:15} {r['cost']:>12,.0f} "
+                   f"[{r['cost_ci'][0]:>10,.0f}, {r['cost_ci'][1]:>10,.0f}] "
+                   f"{r['savings_pct']:>8.1%} {r['tp']:>5} {r['early']:>5} {r['fp']:>6} "
+                   f"{r['fn']:>5} {r['recall']:>7.1%} {tau:>9}")
+    return comparison
+
+
+# ====================================================================== select
+def selection_path(mcfg) -> Path:
+    return data.model_paths(mcfg)["models"] / "selection.json"
+
+
+def test_marker(mcfg) -> Path:
+    return data.model_paths(mcfg)["models"] / "test_runs.json"
+
+
+def run_select(cfg, mcfg, lin: ModelLineage, force: bool) -> dict[str, Any]:
+    """D16, fixed before looking at val: lowest val cost among selectable candidates;
+    if a simpler model (earlier in simplicity_order) has an overlapping 95% CI, it wins."""
+    from drive_failure.config import MODELING_YAML, file_sha256
+
+    if test_marker(mcfg).exists() and not force:
+        raise RuntimeError("test has already been run with the current selection; "
+                           "re-selecting would use test knowledge (use --force to override)")
+    comp = json.loads((data.model_paths(mcfg)["models"] / "comparison.json").read_text())
+    rows = {r["candidate"]: r for r in comp["rows"]}
+    order = mcfg["selection"]["simplicity_order"]
+    lowest = comp["lowest_cost_selectable"]
+    chosen, notes = lowest, []
+    for cand in order[: order.index(lowest)]:
+        overlap = _ci_overlap(rows[cand]["cost_ci"], rows[lowest]["cost_ci"])
+        notes.append(f"{cand}: CI {rows[cand]['cost_ci']} vs {lowest} {rows[lowest]['cost_ci']}"
+                     f" -> {'overlap' if overlap else 'no overlap'}")
+        if overlap:
+            chosen = cand
+            break
+    m = load_meta(mcfg, rows[chosen]["run_id"])
+    sel = {
+        "run_id": m["run_id"], "candidate": chosen, "kind": m["kind"], "params": m["params"],
+        "tau": m["tau"], "calibration": m["calibration"]["method"],
+        "feature_set": m["feature_set"], "columns": m["columns"], "beta": m["beta"],
+        "lowest_val_cost_candidate": lowest, "rule": "D16", "rule_checks": notes,
+        "val": {k: rows[chosen][k] for k in ("cost", "cost_ci", "savings", "savings_ci",
+                                             "savings_pct", "savings_pct_ci", "tp", "early",
+                                             "fp", "fn", "recall", "precision")},
+        "modeling_config_sha256": file_sha256(MODELING_YAML),
+        "git_commit": lin.data["git"]["commit"], "git_dirty": lin.data["git"]["dirty"],
+        "source_snapshot_id": lin.data["source"]["snapshot_id"],
+        "cost_table": lin.data["cost_table"]["file"],
+        "selected_at": lin.data["started_at"], "frozen": True,
+    }
+    _json(sel, selection_path(mcfg))
+    lin.data["modeling"]["selection"] = sel
+    typer.echo(f"selected {chosen} ({m['run_id']}): tau={m['tau']:.4g}, "
+               f"calibration={sel['calibration']}, lowest val cost: {lowest}")
+    for n in notes:
+        typer.echo(f"  {n}")
+    return sel
+
+
+# ====================================================================== report
+SELECTION_DOC = "docs/model_selection.md"
+TEST_DOC = "docs/test_evaluation.md"
+FAMILY_ORDER = ["run_to_failure", "smart_rule", "logreg_b", "rf_b", "lgbm_b", "lgbm_a"]
+
+
+def _fmt_params(p: dict[str, Any]) -> str:
+    return ", ".join(f"{k}={v}" for k, v in sorted(p.items())) or "-"
+
+
+def model_selection_sections(mcfg, comp: dict[str, Any], sel: dict[str, Any] | None,
+                             metas: dict[str, dict]) -> dict[str, str]:
+    from drive_failure.modeling import report as rp
+
+    rows = {r["candidate"]: r for r in comp["rows"]}
+    order = [c for c in FAMILY_ORDER if c in rows]
+    sec: dict[str, str] = {}
+
+    files = {"sample": rp.lineage_files("model sample")[-1:],
+             "compare": rp.lineage_files("model compare")[-1:],
+             "select": rp.lineage_files("model select")[-1:]}
+    train = sorted({f for c in order if (f := rp.lineage_for_run(rows[c]["run_id"]))})
+    sec["sources"] = rp.table(["step", "lineage file(s)"], [
+        ["training sample (`dfp model sample`)", ", ".join(f"`{f}`" for f in files["sample"])],
+        ["training + val scoring (`dfp model train`)", ", ".join(f"`{f}`" for f in train)],
+        ["comparison + bootstrap (`dfp model compare`)",
+         ", ".join(f"`{f}`" for f in files["compare"])],
+        ["selection (`dfp model select`)", ", ".join(f"`{f}`" for f in files["select"])],
+    ], "ll")
+
+    sec["comparison"] = rp.table(
+        ["candidate", "val cost", "95% CI", "savings", "95% CI", "savings %", "95% CI"],
+        [[rp.LABELS[c], rp.money(rows[c]["cost"]), rp.money_ci(rows[c]["cost_ci"]),
+          rp.money(rows[c]["savings"]), rp.money_ci(rows[c]["savings_ci"]),
+          rp.pct(rows[c]["savings_pct"]), rp.pct_ci(rows[c]["savings_pct_ci"])]
+         for c in order])
+
+    sec["drive_level"] = rp.table(
+        ["candidate", "τ", "TP", "early", "FP", "FN", "too late", "neutral", "precision",
+         "recall", "alerts/day"],
+        [[rp.LABELS[c], "-" if rows[c]["tau"] is None else f"{rows[c]['tau']:.4g}",
+          rows[c]["tp"], rows[c]["early"], rows[c]["fp"], rows[c]["fn"], rows[c]["too_late"],
+          rows[c]["neutral"], rp.pct(rows[c]["precision"]), rp.pct(rows[c]["recall"]),
+          f"{rows[c]['alerts_per_day']:.1f}"] for c in order])
+
+    trained = [c for c in order if c not in BASELINES]
+    sec["row_level"] = rp.table(
+        ["candidate", "PR-AUC", "ROC-AUC", "Brier", "log loss", "train time",
+         "scoring s / M rows"],
+        [[rp.LABELS[c], f"{rows[c]['row_metrics']['pr_auc']:.4f}",
+          f"{rows[c]['row_metrics']['roc_auc']:.4f}",
+          f"{rows[c]['row_metrics']['brier']:.6f}",
+          f"{rows[c]['row_metrics']['log_loss']:.5f}",
+          f"{rows[c]['train_s'] or 0:.0f} s", f"{rows[c]['score_s_per_million_rows']:.1f}"]
+         for c in [*trained, "smart_rule"]])
+
+    sec["grid"] = rp.table(
+        ["candidate", "grid point", "val cost", "τ", "calibration", "PR-AUC", "trees",
+         "train time", "best in family"],
+        [[rp.LABELS[g["candidate"]], _fmt_params(g["params"]), rp.money(g["cost"]),
+          f"{g['tau']:.4g}", g["calibration"], f"{g['pr_auc']:.4f}",
+          g["best_iteration"] or "-", f"{g['train_s'] or 0:.0f} s",
+          "yes" if g["run_id"] == rows[g["candidate"]]["run_id"] else ""]
+         for g in sorted(comp["grid"], key=lambda g: (FAMILY_ORDER.index(g["candidate"]),
+                                                      g["run_id"]))])
+
+    sec["threshold"] = rp.table(
+        ["candidate", "val-tuned τ", "cost at τ", "alerts at τ", "Bayes τ*",
+         "cost at τ*", "alerts at τ*", "FP at τ*"],
+        [[rp.LABELS[c], f"{rows[c]['tau']:.4g}", rp.money(rows[c]["cost"]),
+          rows[c]["alerts"], f"{metas[c]['tau_bayes']:.3f}",
+          rp.money(metas[c]["val_at_bayes_tau"]["cost"]),
+          metas[c]["val_at_bayes_tau"]["alerts"], metas[c]["val_at_bayes_tau"]["fp"]]
+         for c in trained])
+
+    sec["calibration"] = rp.table(
+        ["candidate", "Brier, prior-corrected", "Brier, isotonic (cross-fitted)",
+         "chosen"],
+        [[rp.LABELS[c], f"{metas[c]['calibration']['brier_prior']:.7f}",
+          f"{metas[c]['calibration']['brier_isotonic_crossfit']:.7f}",
+          metas[c]["calibration"]["method"]] for c in trained])
+
+    lead = ["1", *[str(x) for x in mcfg["replay"]["sensitivity_lead_days"]]]
+    sec["sensitivity"] = rp.table(
+        ["candidate", *[f"cost, L = {x}" for x in lead]],
+        [[rp.LABELS[c], rp.money(rows[c]["cost"]),
+          *[rp.money(rows[c]["cost_L"].get(x)) for x in lead[1:]]] for c in order])
+
+    win = comp["lowest_cost_selectable"]
+    sec["paired"] = rp.table(
+        ["comparison", "cost difference, 95% CI", f"P({rp.LABELS[win]} cheaper)"],
+        [[f"{rp.LABELS[win]} − {rp.LABELS[c]}",
+          rp.money_ci(comp["paired_differences"][f"{win} - {c}"]["cost_diff_ci"]),
+          rp.pct(comp["paired_differences"][f"{win} - {c}"]["p_a_cheaper"])]
+         for c in order if c != win])
+
+    if sel:
+        sec["selection"] = "\n".join([
+            rp.table(["field", "value"], [
+                ["selected run", f"`{sel['run_id']}`"],
+                ["candidate", rp.LABELS[sel["candidate"]]],
+                ["lowest val cost (selectable)", rp.LABELS[sel["lowest_val_cost_candidate"]]],
+                ["τ (val-tuned)", f"{sel['tau']:.6g}"],
+                ["calibration", sel["calibration"]],
+                ["feature set", f"{sel['feature_set']} ({len(sel['columns'])} columns)"],
+                ["β (realized)", f"{sel['beta']:.5f}"],
+                ["val cost", f"{rp.money(sel['val']['cost'])} "
+                             f"{rp.money_ci(sel['val']['cost_ci'])}"],
+                ["config sha256", f"`{sel['modeling_config_sha256'][:12]}…`"],
+                ["git commit", f"`{(sel['git_commit'] or '')[:7]}`"
+                               + (" (dirty tree)" if sel["git_dirty"] else "")],
+            ], "ll"),
+            "",
+            "D16 checks (simpler models first):",
+            "",
+            *([f"- {n}" for n in sel["rule_checks"]]
+              or ["- the lowest-cost model is also the simplest selectable one"]),
+        ])
+    sec["figures"] = "\n".join([
+        "![Val cost vs threshold](figures/val_cost_vs_tau.png)",
+        "",
+        "![PR curves on val](figures/val_pr_curves.png)",
+        "",
+        "![Reliability on val](figures/val_reliability.png)",
+    ])
+    return sec
+
+
+SELECTION_TEMPLATE = """# Model selection (WP3 Task 3)
+
+Candidates were trained on the train split only and compared on the **val** split
+(2024-10-01 → 2024-11-30). Test was not touched. Every number below is generated by
+`dfp model report` from `models/comparison.json` and `models/*/meta.json`; the lineage
+files of the runs that produced them are listed first.
+
+## Sources
+
+<!-- BEGIN auto:sources -->
+<!-- END auto:sources -->
+
+## Val comparison (replay cost, D14)
+
+<!-- BEGIN auto:comparison -->
+<!-- END auto:comparison -->
+
+<!-- BEGIN auto:drive_level -->
+<!-- END auto:drive_level -->
+
+## Row-level metrics and run times
+
+<!-- BEGIN auto:row_level -->
+<!-- END auto:row_level -->
+
+## Paired differences
+
+<!-- BEGIN auto:paired -->
+<!-- END auto:paired -->
+
+## Threshold (D15)
+
+<!-- BEGIN auto:threshold -->
+<!-- END auto:threshold -->
+
+## Calibration (D13, D24)
+
+<!-- BEGIN auto:calibration -->
+<!-- END auto:calibration -->
+
+## Sensitivity to the minimum lead time L
+
+<!-- BEGIN auto:sensitivity -->
+<!-- END auto:sensitivity -->
+
+## Selection (D16)
+
+<!-- BEGIN auto:selection -->
+<!-- END auto:selection -->
+
+## All grid points
+
+<!-- BEGIN auto:grid -->
+<!-- END auto:grid -->
+
+## Figures
+
+<!-- BEGIN auto:figures -->
+<!-- END auto:figures -->
+"""
+
+
+def run_report(cfg, mcfg, lin: ModelLineage) -> None:
+    from drive_failure.modeling import report as rp
+
+    mp = data.model_paths(mcfg)
+    comp_file = mp["models"] / "comparison.json"
+    if not comp_file.exists():
+        raise RuntimeError("no models/comparison.json: run `dfp model compare` first")
+    comp = json.loads(comp_file.read_text())
+    sel = json.loads(selection_path(mcfg).read_text()) if selection_path(mcfg).exists() else None
+    metas = {r["candidate"]: load_meta(mcfg, r["run_id"]) for r in comp["rows"]}
+    costs = Costs.from_table(lin.data["cost_table"])
+    figs = mp["figures"]
+    written = [
+        rp.fig_cost_vs_tau(comp, mp["models"], costs.bayes_tau, figs / "val_cost_vs_tau.png"),
+        rp.fig_pr_curves(comp, metas, figs / "val_pr_curves.png"),
+        rp.fig_reliability(metas, figs / "val_reliability.png"),
+    ]
+    from drive_failure.config import PROJECT_ROOT
+
+    rp.write_sections(PROJECT_ROOT / SELECTION_DOC,
+                      model_selection_sections(mcfg, comp, sel, metas), SELECTION_TEMPLATE)
+    written.append(PROJECT_ROOT / SELECTION_DOC)
+    lin.data["modeling"]["report"] = [str(w) for w in written]
+    for w in written:
+        typer.echo(f"wrote {w}")
+
+
+
+
+# ======================================================================== test
+def _quarter_of(day: np.ndarray) -> np.ndarray:
+    """int day numbers -> quarter 1-4 (0 where day is a sentinel)."""
+    out = np.zeros(len(day), dtype=np.int8)
+    ok = (day >= 0) & (day < 10**6)
+    months_ = day[ok].astype("datetime64[D]").astype("datetime64[M]").astype(int) % 12
+    out[ok] = months_ // 3 + 1
+    return out
+
+
+def per_group(code: np.ndarray, window: Window, alert_day: np.ndarray, costs: Costs,
+              mask: np.ndarray) -> dict[str, Any]:
+    """Outcome counts, cost and recall of a subset of drives (same replay, no restart)."""
+    from drive_failure.modeling.replay import EARLY, FN, FP, TOO_LATE, TP
+
+    in_w = window.fails_in_window & mask
+    tp = int(((code == TP) & mask).sum())
+    charged = int((np.isin(code, (TP, EARLY, FP)) & mask).sum())
+    fn = int((np.isin(code, (FN, TOO_LATE)) & mask).sum())
+    failures = int(in_w.sum())
+    cost = charged * costs.price + fn * costs.failure
+    return {"drives": int(mask.sum()), "failures": failures, "tp": tp,
+            "fp": int(((code == FP) & mask).sum()), "fn": fn,
+            "recall": tp / failures if failures else None, "cost": float(cost),
+            "baseline_cost": failures * costs.failure}
+
+
+def quarter_stability(code, window: Window, alert_day, costs: Costs) -> dict[str, Any]:
+    """Per quarter of 2025: alert costs are booked in the alert's quarter, missed
+    failures in the failure's quarter. Recall = TP / failures dated in the quarter."""
+    from drive_failure.modeling.replay import EARLY, FN, FP, TOO_LATE, TP
+
+    qa, qf = _quarter_of(alert_day), _quarter_of(window.fail_day)
+    out = {}
+    for q in (1, 2, 3, 4):
+        fail_q = window.fails_in_window & (qf == q)
+        alerts = int((np.isin(code, (TP, EARLY, FP)) & (qa == q)).sum())
+        fn = int((np.isin(code, (FN, TOO_LATE)) & (qf == q)).sum())
+        tp = int(((code == TP) & (qf == q)).sum())
+        failures = int(fail_q.sum())
+        cost = alerts * costs.price + fn * costs.failure
+        base = failures * costs.failure
+        out[f"Q{q}"] = {"failures": failures, "tp": tp, "fn": fn, "charged_alerts": alerts,
+                        "cost": float(cost), "baseline_cost": float(base),
+                        "savings_pct": (base - cost) / base if base else None,
+                        "recall": tp / failures if failures else None}
+    return out
+
+
+def _drive_attributes(cfg, window: Window) -> pd.DataFrame:
+    drive = pd.read_parquet(paths(cfg)["gold"] / "drive" / "drive.parquet",
+                            columns=["serial_number", "model_clean", "manufacturer"])
+    return (pd.DataFrame({"serial_number": window.serials})
+            .merge(drive, on="serial_number", how="left"))
+
+
+class RepeatedTestRunError(RuntimeError):
+    pass
+
+
+def guard_test_run(marker: Path, selection_sha: str, current_sha: str,
+                   force: bool) -> tuple[list[dict], list[str]]:
+    """D17: test is looked at once. A second run, or a config that changed since the
+    selection, is refused unless force=True, which returns warnings to log."""
+    history = json.loads(marker.read_text()) if marker.exists() else []
+    warnings = []
+    if history:
+        if not force:
+            raise RepeatedTestRunError(
+                f"test was already run {len(history)} time(s) (first at {history[0]['at']});"
+                " refusing a second look at test (use --force, which is logged as a warning)")
+        warnings.append(f"--force: test evaluated again (run {len(history) + 1}); "
+                        f"previous runs: {[h['at'] for h in history]}")
+    if selection_sha != current_sha:
+        if not force:
+            raise RepeatedTestRunError("config/modeling.yaml changed since selection; the "
+                                      "frozen selection no longer matches (use --force)")
+        warnings.append("--force: config/modeling.yaml differs from the selection's hash")
+    return history, warnings
+
+
+def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[str, Any]:
+    """Task 4: the frozen selection, evaluated ONCE on test (D17)."""
+    from drive_failure.config import MODELING_YAML, file_sha256
+
+    if not selection_path(mcfg).exists():
+        raise RuntimeError("no models/selection.json: run `dfp model select` first")
+    sel = json.loads(selection_path(mcfg).read_text())
+    marker = test_marker(mcfg)
+    history, warns = guard_test_run(marker, sel["modeling_config_sha256"],
+                                    file_sha256(MODELING_YAML), force)
+    warnings = lin.data["warnings"]
+    warnings.extend(warns)
+
+    mp = data.model_paths(mcfg)
+    folder = mp["models"] / sel["run_id"]
+    model = joblib.load(folder / "model.joblib")
+    enc = joblib.load(folder / "encoders.joblib")
+    cal = joblib.load(folder / "calibrator.joblib")
+    costs = Costs.from_table(lin.data["cost_table"])
+    L, H = _replay_settings(mcfg)
+    con = connect(cfg, remote=False)
+    window = load_window(con, cfg, mcfg, "test")
+    # D17: the record of this look is written before any test number is computed
+    history.append({"at": lin.data["started_at"], "forced": bool(history),
+                    "run_id": sel["run_id"], "git_commit": lin.data["git"]["commit"]})
+    _json(history, marker)
+
+    results: dict[str, Any] = {"selection": sel, "window": data.split_range(cfg, "test"),
+                               "forced": len(history) > 1, "warnings": list(warnings),
+                               "policies": {}}
+    rule_spec = mcfg["candidates"]["smart_rule"]
+    policies = {
+        sel["candidate"]: (model, sel["columns"], sel["run_id"], sel["beta"], cal, sel["tau"]),
+        "smart_rule": (make_candidate("smart_rule", {}, mcfg, [rule_spec["column"]]),
+                       [rule_spec["column"]], "smart_rule", None, Calibrator("none"), 0.5),
+    }
+    if appendix:
+        for cand in mcfg["selection"]["selectable"]:
+            if cand == sel["candidate"]:
+                continue
+            m = best_run(mcfg, cand)
+            f = mp["models"] / m["run_id"]
+            policies[cand] = (joblib.load(f / "model.joblib"), m["columns"], m["run_id"],
+                              m["beta"], joblib.load(f / "calibrator.joblib"), m["tau"])
+
+    per_drive = {"run_to_failure": replay(window, None, 2.0, costs, L, H)}
+    alerts = {"run_to_failure": np.full(window.n_drives, NO_ALERT)}
+    for cand, (mdl, cols, rid, beta, calib, tau) in policies.items():
+        run_enc = (joblib.load(mp["models"] / rid / "encoders.joblib")
+                   if (mp["models"] / rid / "encoders.joblib").exists() else enc)
+        sc = score_split(con, cfg, mcfg, run_enc, mdl, cols, rid, "test", beta, calib)
+        rec = Records.from_frame(data.alert_records(con, mcfg, rid, "test"),
+                                 window).map_values(calib)
+        per_drive[cand] = replay(window, rec, tau, costs, L, H)
+        alerts[cand] = first_alert(rec, window.n_drives, tau)
+        entry = {"run_id": rid, "tau": tau, "rows_scored": sc["rows"],
+                 "score_seconds": sc["seconds"],
+                 "sensitivity": {str(x): replay(window, rec, tau, costs, x, H)[0]
+                                 for x in mcfg["replay"]["sensitivity_lead_days"]},
+                 "used_for_selection": cand in (sel["candidate"], "smart_rule")}
+        if cand == sel["candidate"]:
+            cr = data.calibration_rows(con, mcfg, rid, "test", score="score")
+            y, p = cr["y"].to_numpy(np.int8), cr["score"].to_numpy(np.float64)
+            entry["row_metrics"] = _row_metrics(y, p)
+            entry["labelled_rows"], entry["positive_rows"] = int(len(y)), int(y.sum())
+            del cr, y, p
+        results["policies"][cand] = entry
+    con.close()
+
+    base = per_drive["run_to_failure"][3]
+    chosen = sel["candidate"]
+    bs = mcfg["bootstrap"]
+    ci = bootstrap({k: v[2] for k, v in per_drive.items()}, base, int(bs["resamples"]),
+                   int(mcfg["seed"]), float(bs["ci"]),
+                   diffs=[(chosen, "smart_rule"), (chosen, "run_to_failure")])
+    attrs = _drive_attributes(cfg, window)
+    unseen = ~attrs["model_clean"].isin(enc.categories["model_clean"]).to_numpy()
+    for k, (s, code, cost, _) in per_drive.items():
+        entry = results["policies"].setdefault(k, {"run_id": k, "tau": None,
+                                                   "used_for_selection": True})
+        entry["summary"] = s
+        entry.update(ci[k])
+        _save_outcomes(mp["models"] / entry["run_id"], "test", window, code, cost, base,
+                       alerts[k])
+        if k == "run_to_failure":
+            continue
+        entry["quarters"] = quarter_stability(code, window, alerts[k], costs)
+        entry["by_manufacturer"] = {
+            m: per_group(code, window, alerts[k], costs,
+                         (attrs["manufacturer"] == m).to_numpy())
+            for m in sorted(attrs["manufacturer"].dropna().unique())}
+        entry["cold_start"] = per_group(code, window, alerts[k], costs, unseen)
+        entry["cold_start"]["models"] = sorted(attrs.loc[unseen, "model_clean"].dropna()
+                                               .unique().tolist())
+    results["paired_differences"] = {k: v for k, v in ci.items() if " - " in k}
+    val_meta = load_meta(mcfg, sel["run_id"])
+    test_s = per_drive[chosen][0]
+    results["val_vs_test"] = {
+        "val": {"cost": val_meta["val"]["cost"], "drive_days": val_meta["val_rows_scored"],
+                "cost_per_drive_day": val_meta["val"]["cost"] / val_meta["val_rows_scored"],
+                "baseline_per_drive_day": val_meta["val"]["baseline_cost"]
+                / val_meta["val_rows_scored"],
+                "recall": val_meta["val"]["recall"],
+                "savings_pct": val_meta["val"]["savings_pct"]},
+        "test": {"cost": test_s["cost"],
+                 "drive_days": results["policies"][chosen]["rows_scored"],
+                 "cost_per_drive_day": test_s["cost"]
+                 / results["policies"][chosen]["rows_scored"],
+                 "baseline_per_drive_day": test_s["baseline_cost"]
+                 / results["policies"][chosen]["rows_scored"],
+                 "recall": test_s["recall"], "savings_pct": test_s["savings_pct"]},
+    }
+    d_rule = ci[f"{chosen} - smart_rule"]["cost_diff_ci"]
+    d_rtf = ci[f"{chosen} - run_to_failure"]["cost_diff_ci"]
+    results["h1"] = {
+        "beats_run_to_failure": test_s["cost"] < per_drive["run_to_failure"][0]["cost"],
+        "beats_smart_rule": test_s["cost"] < per_drive["smart_rule"][0]["cost"],
+        "beats_run_to_failure_within_ci": d_rtf[1] < 0,
+        "beats_smart_rule_within_ci": d_rule[1] < 0,
+        "diff_vs_run_to_failure_ci": d_rtf, "diff_vs_smart_rule_ci": d_rule,
+    }
+    results["wp1_baseline"] = {"failures": 4137, "cost": 4137 * costs.failure,
+                               "note": "older data release; see D5"}
+    results["lineage_started_at"] = lin.data["started_at"]
+    _json(results, mp["models"] / "test_results.json")
+    lin.data["modeling"]["test"] = {"run_id": sel["run_id"], "cost": test_s["cost"],
+                                    "h1": results["h1"], "forced": results["forced"]}
+    log_mlflow_run(lin, mcfg, f"test-{sel['run_id']}",
+                   params={"run_id": sel["run_id"], "tau": sel["tau"],
+                           "calibration": sel["calibration"], "forced": results["forced"]},
+                   metrics={"test_cost": test_s["cost"], "test_savings": test_s["savings"],
+                            "test_savings_pct": test_s["savings_pct"],
+                            "test_recall": test_s["recall"],
+                            "test_precision": test_s["precision"],
+                            "test_rule_cost": per_drive["smart_rule"][0]["cost"],
+                            **{f"test_{k}": v for k, v in
+                               results["policies"][chosen]["row_metrics"].items()}},
+                   tags={"stage": "test"}, artifacts=[mp["models"] / "test_results.json"])
+    typer.echo(f"test {chosen}: cost ${test_s['cost']:,.0f} {money_ci(ci[chosen]['cost_ci'])}"
+               f" vs run to failure ${per_drive['run_to_failure'][0]['cost']:,.0f}, "
+               f"SMART rule ${per_drive['smart_rule'][0]['cost']:,.0f}")
+    typer.echo(f"H1: {results['h1']}")
+    return results
+
+
+def money_ci(ci) -> str:
+    return f"[${ci[0]:,.0f}, ${ci[1]:,.0f}]"
 

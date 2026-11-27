@@ -203,6 +203,17 @@ FACTORIES = {"rule": RuleModel, "logreg": LogRegModel, "random_forest": RandomFo
 
 def make_candidate(candidate: str, params: dict[str, Any], mcfg: dict[str, Any],
                    columns: list[str], encoders=None) -> Candidate:
-    spec = mcfg["candidates"][candidate]
+    spec = resolved_spec(mcfg, candidate)
     return FACTORIES[spec["kind"]](candidate, params, spec, columns, mcfg, int(mcfg["seed"]),
                                    encoders)
+
+
+def resolved_spec(mcfg: dict[str, Any], candidate: str) -> dict[str, Any]:
+    """A candidate's settings. `params_from: X` inherits X's fixed settings (learning rate,
+    fractions, rounds...); its own keys (features) win, and X's grid is not inherited."""
+    spec = dict(mcfg["candidates"][candidate])
+    src = spec.get("params_from")
+    if src:
+        base = {k: v for k, v in mcfg["candidates"][src].items() if k not in ("grid",)}
+        spec = {**base, **spec}
+    return spec

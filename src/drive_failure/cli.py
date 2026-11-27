@@ -148,6 +148,30 @@ def model_train(
                                                                      force))
 
 
+@model_app.command("compare")
+def model_compare() -> None:
+    """Val comparison: best grid point per candidate, paired bootstrap CIs by drive."""
+    from drive_failure.modeling import evaluate
+
+    _model_run("compare", evaluate.run_compare)
+
+
+@model_app.command("select")
+def model_select(force: ForceOpt = False) -> None:
+    """Apply D16 and freeze models/selection.json (refused after test unless --force)."""
+    from drive_failure.modeling import evaluate
+
+    _model_run("select", lambda cfg, mcfg, lin: evaluate.run_select(cfg, mcfg, lin, force))
+
+
+@model_app.command("report")
+def model_report() -> None:
+    """Figures + docs/model_selection.md."""
+    from drive_failure.modeling import evaluate
+
+    _model_run("report", evaluate.run_report)
+
+
 @app.command("check-source")
 def check_source() -> None:
     """Step 0: pin the latest Iceberg snapshot and write docs/source_check.md."""

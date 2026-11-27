@@ -11,7 +11,7 @@ from drive_failure.config import load_modeling_config
 from drive_failure.modeling.calibration import choose_calibration, prior_correct
 from drive_failure.modeling.data import afr_stats_query, create_training_sample
 from drive_failure.modeling.features import TrainEncoders, feature_set
-from drive_failure.modeling.models import grid_points, make_candidate, run_id
+from drive_failure.modeling.models import grid_points, make_candidate, resolved_spec, run_id
 
 MCFG = load_modeling_config()
 
@@ -63,13 +63,9 @@ def test_every_candidate_has_the_same_interface(tiny, candidate):
     mcfg = copy.deepcopy(MCFG)
     mcfg["candidates"]["rf_b"]["n_estimators"] = 10           # keep the test fast
     mcfg["candidates"]["lgbm_b"]["num_boost_round"] = 20
-    spec = mcfg["candidates"][candidate]
-    if "params_from" in spec:
-        spec.update({k: v for k, v in mcfg["candidates"][spec["params_from"]].items()
-                     if k not in ("features", "grid")})
-        params = grid_points(mcfg["candidates"]["lgbm_b"])[0]
-    else:
-        params = grid_points(spec)[0]
+    spec = resolved_spec(mcfg, candidate)      # the real path: lgbm_a inherits lgbm_b
+    params = (grid_points(mcfg["candidates"][spec["params_from"]])[0]
+              if "params_from" in spec else grid_points(spec)[0])
     cols = [spec["column"]] if spec["kind"] == "rule" else feature_set(mcfg, spec["features"])
     model = make_candidate(candidate, params, mcfg, cols, enc)
     X = enc.transform(sample, cols, mcfg, oof=True)
@@ -78,3 +74,9 @@ def test_every_candidate_has_the_same_interface(tiny, candidate):
     p = model.predict(X)
     assert p.shape == (len(X),) and np.all((p >= 0) & (p <= 1))
     assert run_id(candidate, params).startswith(candidate)
+
+
+def test_params_from_inherits_fixed_settings_but_keeps_own_features():
+    spec = resolved_spec(MCFG, "lgbm_a")
+    assert spec["features"] == "model_a" and "grid" not in spec
+    assert spec["learning_rate"] == MCFG["candidates"]["lgbm_b"]["learning_rate"]
