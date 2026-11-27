@@ -129,6 +129,25 @@ def model_sample() -> None:
     _model_run("sample", evaluate.run_sample)
 
 
+@model_app.command("train")
+def model_train(
+    candidate: Annotated[list[str] | None, typer.Option(
+        "--candidate", help="Candidate id from config/modeling.yaml (repeatable).")] = None,
+    all_: Annotated[bool, typer.Option("--all", help="Train every candidate.")] = False,
+    force: ForceOpt = False,
+) -> None:
+    """Fit candidates on the training sample, score val, calibrate, tune tau (val only)."""
+    from drive_failure.config import load_modeling_config
+    from drive_failure.modeling import evaluate
+
+    known = list(load_modeling_config()["candidates"])
+    chosen = known if all_ else (candidate or [])
+    if not chosen or any(c not in known for c in chosen):
+        raise typer.BadParameter(f"use --all or --candidate with one of {known}")
+    _model_run("train", lambda cfg, mcfg, lin: evaluate.run_train(cfg, mcfg, lin, chosen,
+                                                                     force))
+
+
 @app.command("check-source")
 def check_source() -> None:
     """Step 0: pin the latest Iceberg snapshot and write docs/source_check.md."""

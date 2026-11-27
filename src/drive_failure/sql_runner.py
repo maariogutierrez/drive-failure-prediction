@@ -77,3 +77,11 @@ def query(con, relpath: str, params: dict[str, Any] | None = None):
     if len(stmts) != 1:
         raise ValueError(f"{relpath}: expected exactly one statement, got {len(stmts)}")
     return con.execute(stmts[0])
+
+
+def relation(con, relpath: str, params: dict[str, Any] | None = None):
+    """A single-SELECT SQL file as a lazy DuckDB relation (streams with to_arrow_reader)."""
+    stmts = split_statements(render(load(relpath), params or {}))
+    if len(stmts) != 1:
+        raise ValueError(f"{relpath}: expected exactly one statement, got {len(stmts)}")
+    return con.sql(stmts[0])

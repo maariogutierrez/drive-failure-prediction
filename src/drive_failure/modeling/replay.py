@@ -247,9 +247,11 @@ def threshold_search(window: Window, records: Records, costs: Costs, lead_days: 
 
 
 def bootstrap(costs_by_policy: dict[str, np.ndarray], baseline: np.ndarray, resamples: int,
-              seed: int, ci: float = 0.95, chunk: int = 50) -> dict[str, dict[str, Any]]:
+              seed: int, ci: float = 0.95, chunk: int = 50,
+              diffs: list[tuple[str, str]] | None = None) -> dict[str, dict[str, Any]]:
     """Percentile CIs by resampling DRIVES with replacement. All policies use the same
-    resamples (paired), so their CIs are directly comparable."""
+    resamples (paired), so their CIs are directly comparable. diffs=[(a, b)] also gives
+    the CI of cost(a) - cost(b) on the same resamples (key "a - b")."""
     n = len(baseline)
     rng = np.random.default_rng(seed)
     sums = {k: [] for k in costs_by_policy}
@@ -274,4 +276,9 @@ def bootstrap(costs_by_policy: dict[str, np.ndarray], baseline: np.ndarray, resa
             "savings_ci": [float(np.quantile(savings, lo_q)), float(np.quantile(savings, hi_q))],
             "savings_pct_ci": [float(np.quantile(pct, lo_q)), float(np.quantile(pct, hi_q))],
         }
+    for a, b in diffs or []:
+        delta = np.concatenate(sums[a]) - np.concatenate(sums[b])
+        out[f"{a} - {b}"] = {
+            "cost_diff_ci": [float(np.quantile(delta, lo_q)), float(np.quantile(delta, hi_q))],
+            "p_a_cheaper": float(np.mean(delta < 0))}
     return out

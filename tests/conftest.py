@@ -169,6 +169,10 @@ def make_gold_frame(n_drives: int = 300, n_days: int = 120, start: dt.date = STA
                          "model_clean": model, "manufacturer": manuf[model[:2]]})
     df = pd.DataFrame(rows)
     for c in gold_columns(mcfg):
-        if c not in df:
+        if c in df:
+            continue
+        if c.startswith(("is_missing_", "flag_")) or c == "any_critical_gt0":
+            df[c] = rng.random(len(df)) < 0.1          # 0/1 flags, as in Gold
+        else:
             df[c] = rng.random(len(df)).astype("float32") * 10
     return df

@@ -114,3 +114,20 @@ candidates:
     kind: lightgbm
     features: model_a
     params_from: lgbm_b            # best lgbm_b grid point, all features
+
+# D13 / D24 - calibration after the prior correction: isotonic is used only if its
+# cross-fitted val Brier (2 folds by drive) is lower than the prior-corrected Brier.
+calibration:
+  isotonic_folds: 2
+  reliability_bins: 15
+
+# D16 - selection rule, fixed BEFORE looking at val results.
+selection:
+  # only trained models can be selected; run_to_failure and smart_rule are references
+  selectable: [logreg_b, rf_b, lgbm_b, lgbm_a]
+  # simpler / more explainable first. If the lowest-cost model's 95% CI overlaps the
+  # CI of a model earlier in this list, the earlier (simpler) model is chosen.
+  simplicity_order: [logreg_b, lgbm_b, rf_b, lgbm_a]
+
+scoring:
+  batch_rows: 1000000              # rows per Arrow batch when scoring a month

@@ -18,7 +18,7 @@ import pandas as pd
 from drive_failure.config import PROJECT_ROOT
 from drive_failure.modeling.features import feature_projection, gold_columns
 from drive_failure.pipeline import d, months, parquet_relation, partition_dir, paths
-from drive_failure.sql_runner import date_lit, query, run_file, sql_path, str_lit
+from drive_failure.sql_runner import date_lit, query, relation, run_file, sql_path, str_lit
 
 
 def model_paths(mcfg: dict[str, Any]) -> dict[str, Path]:
@@ -138,18 +138,56 @@ def load_training_sample(mcfg: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFra
 
 
 # --------------------------------------------------------------- scoring rows
-def iter_eligible_months(con, cfg: dict[str, Any], mcfg: dict[str, Any],
-                         split: str) -> Iterator[tuple[dt.date, pd.DataFrame]]:
-    """Eligible rows of an evaluation split, one Gold month at a time."""
-    start, end = split_range(cfg, split)
+def iter_eligible_batches(con, cfg: dict[str, Any], mcfg: dict[str, Any], split: str,
+                          month: dt.date) -> Iterator[pd.DataFrame]:
+    """Eligible rows of one month of an evaluation split, in Arrow batches, so a month
+    is never fully materialized in pandas."""
     cols = gold_columns(mcfg)
-    proj = feature_projection(cols, mcfg["features"]["categorical"])
-    for m_start, m_end in months(start, end):
-        gold = parquet_relation(gold_files(cfg, m_start, m_end))
-        df = query(con, "model/31_eligible_rows.sql", {
-            "gold": gold, "split": str_lit(split), "eligible": _eligible_list(mcfg),
-            "feature_projection": proj}).df()
-        yield m_start, df
+    m_end = next(e for s, e in months(month, month) if s == month)
+    gold = parquet_relation(gold_files(cfg, month, m_end))
+    res = relation(con, "model/31_eligible_rows.sql", {
+        "gold": gold, "split": str_lit(split), "eligible": _eligible_list(mcfg),
+        "feature_projection": feature_projection(cols, mcfg["features"]["categorical"])})
+    for batch in res.to_arrow_reader(int(mcfg["scoring"]["batch_rows"])):
+        yield batch.to_pandas()
+
+
+def split_months(cfg: dict[str, Any], split: str) -> list[dt.date]:
+    start, end = split_range(cfg, split)
+    return [m for m, _ in months(start, end)]
+
+
+def prediction_files(mcfg: dict[str, Any], run: str, split: str) -> list[Path]:
+    root = model_paths(mcfg)["predictions"] / run / split
+    files = sorted(root.glob("year=*/month=*/part-0.parquet"))
+    if not files:
+        raise FileNotFoundError(f"no predictions for {run}/{split}")
+    return files
+
+
+def write_predictions(df: pd.DataFrame, mcfg: dict[str, Any], run: str, split: str,
+                      month: dt.date) -> Path:
+    folder = (model_paths(mcfg)["predictions"] / run / split /
+              f"year={month.year:04d}" / f"month={month.month:02d}")
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / "part-0.parquet.tmp"
+    df.to_parquet(tmp, index=False, compression="zstd")
+    tmp.replace(folder / "part-0.parquet")
+    return folder / "part-0.parquet"
+
+
+def alert_records(con, mcfg: dict[str, Any], run: str, split: str,
+                  score: str = "score_prior") -> pd.DataFrame:
+    return query(con, "model/34_alert_records.sql", {
+        "predictions": parquet_relation(prediction_files(mcfg, run, split)),
+        "score": score}).df()
+
+
+def calibration_rows(con, mcfg: dict[str, Any], run: str, split: str,
+                     score: str = "score_prior") -> pd.DataFrame:
+    return query(con, "model/35_calibration_rows.sql", {
+        "predictions": parquet_relation(prediction_files(mcfg, run, split)),
+        "score": score, "folds": int(mcfg["calibration"]["isotonic_folds"])}).df()
 
 
 def window_facts(con, cfg: dict[str, Any], mcfg: dict[str, Any], split: str) -> pd.DataFrame:
