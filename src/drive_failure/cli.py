@@ -164,9 +164,25 @@ def model_select(force: ForceOpt = False) -> None:
     _model_run("select", lambda cfg, mcfg, lin: evaluate.run_select(cfg, mcfg, lin, force))
 
 
+@model_app.command("test")
+def model_test(
+    force: Annotated[bool, typer.Option("--force", help="Allow a second look at test "
+                                        "(logged as a warning in lineage and the report).")]
+    = False,
+    appendix: Annotated[bool, typer.Option("--appendix", help="Also score the other "
+                                           "candidates (appendix, not used for selection).")]
+    = False,
+) -> None:
+    """Task 4: evaluate the frozen selection ONCE on test (D17)."""
+    from drive_failure.modeling import evaluate
+
+    _model_run("test", lambda cfg, mcfg, lin: evaluate.run_test(cfg, mcfg, lin, force,
+                                                                   appendix))
+
+
 @model_app.command("report")
 def model_report() -> None:
-    """Figures + docs/model_selection.md."""
+    """Figures + docs/model_selection.md (and docs/test_evaluation.md after test)."""
     from drive_failure.modeling import evaluate
 
     _model_run("report", evaluate.run_report)

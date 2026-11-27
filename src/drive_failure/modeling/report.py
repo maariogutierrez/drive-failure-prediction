@@ -56,7 +56,9 @@ def save(fig, path: Path) -> Path:
 
 
 def money(x: float | None, digits: int = 0) -> str:
-    return "-" if x is None else f"${x:,.{digits}f}"
+    if x is None:
+        return "-"
+    return f"−${-x:,.{digits}f}" if x < 0 else f"${x:,.{digits}f}"
 
 
 def money_ci(ci) -> str:
@@ -233,7 +235,8 @@ def fig_test_recall_quarter(quarters: dict[str, dict[str, Any]], out: Path) -> P
     fig, ax = plt.subplots(figsize=(6.0, 3.6))
     qs = ["Q1", "Q2", "Q3", "Q4"]
     for cand, per_q in quarters.items():
-        vals = [per_q[q]["recall"] * 100 for q in qs]
+        vals = [np.nan if per_q[q]["recall"] is None else per_q[q]["recall"] * 100
+                for q in qs]
         ax.plot(qs, vals, STYLES[cand], marker="o", ms=8, color=COLORS[cand],
                 markeredgecolor="white", markeredgewidth=2, label=LABELS[cand])
         ax.text(3.08, vals[-1], LABELS[cand], va="center", ha="left", fontsize=9, color=TEXT)

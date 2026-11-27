@@ -698,6 +698,9 @@ def run_report(cfg, mcfg, lin: ModelLineage) -> None:
     rp.write_sections(PROJECT_ROOT / SELECTION_DOC,
                       model_selection_sections(mcfg, comp, sel, metas), SELECTION_TEMPLATE)
     written.append(PROJECT_ROOT / SELECTION_DOC)
+    test_file = mp["models"] / "test_results.json"
+    if test_file.exists():
+        written += write_test_report(cfg, mcfg, json.loads(test_file.read_text()))
     lin.data["modeling"]["report"] = [str(w) for w in written]
     for w in written:
         typer.echo(f"wrote {w}")
@@ -786,16 +789,21 @@ def guard_test_run(marker: Path, selection_sha: str, current_sha: str,
     return history, warnings
 
 
-def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[str, Any]:
-    """Task 4: the frozen selection, evaluated ONCE on test (D17)."""
+def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool,
+             split: str = "test") -> dict[str, Any]:
+    """Task 4: the frozen selection, evaluated ONCE on test (D17).
+
+    split="val" is a rehearsal of the same code path on val: no test data is read, the
+    test marker is not written and nothing is logged to MLflow."""
+    rehearsal = split != "test"
     from drive_failure.config import MODELING_YAML, file_sha256
 
     if not selection_path(mcfg).exists():
         raise RuntimeError("no models/selection.json: run `dfp model select` first")
     sel = json.loads(selection_path(mcfg).read_text())
     marker = test_marker(mcfg)
-    history, warns = guard_test_run(marker, sel["modeling_config_sha256"],
-                                    file_sha256(MODELING_YAML), force)
+    history, warns = ([], []) if rehearsal else guard_test_run(
+        marker, sel["modeling_config_sha256"], file_sha256(MODELING_YAML), force)
     warnings = lin.data["warnings"]
     warnings.extend(warns)
 
@@ -807,13 +815,15 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[
     costs = Costs.from_table(lin.data["cost_table"])
     L, H = _replay_settings(mcfg)
     con = connect(cfg, remote=False)
-    window = load_window(con, cfg, mcfg, "test")
-    # D17: the record of this look is written before any test number is computed
-    history.append({"at": lin.data["started_at"], "forced": bool(history),
-                    "run_id": sel["run_id"], "git_commit": lin.data["git"]["commit"]})
-    _json(history, marker)
+    window = load_window(con, cfg, mcfg, split)
+    if not rehearsal:
+        # D17: the record of this look is written before any test number is computed
+        history.append({"at": lin.data["started_at"], "forced": bool(history),
+                        "run_id": sel["run_id"], "git_commit": lin.data["git"]["commit"]})
+        _json(history, marker)
 
-    results: dict[str, Any] = {"selection": sel, "window": data.split_range(cfg, "test"),
+    results: dict[str, Any] = {"selection": sel, "window": data.split_range(cfg, split),
+                               "split": split,
                                "forced": len(history) > 1, "warnings": list(warnings),
                                "policies": {}}
     rule_spec = mcfg["candidates"]["smart_rule"]
@@ -836,8 +846,8 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[
     for cand, (mdl, cols, rid, beta, calib, tau) in policies.items():
         run_enc = (joblib.load(mp["models"] / rid / "encoders.joblib")
                    if (mp["models"] / rid / "encoders.joblib").exists() else enc)
-        sc = score_split(con, cfg, mcfg, run_enc, mdl, cols, rid, "test", beta, calib)
-        rec = Records.from_frame(data.alert_records(con, mcfg, rid, "test"),
+        sc = score_split(con, cfg, mcfg, run_enc, mdl, cols, rid, split, beta, calib)
+        rec = Records.from_frame(data.alert_records(con, mcfg, rid, split),
                                  window).map_values(calib)
         per_drive[cand] = replay(window, rec, tau, costs, L, H)
         alerts[cand] = first_alert(rec, window.n_drives, tau)
@@ -847,7 +857,7 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[
                                  for x in mcfg["replay"]["sensitivity_lead_days"]},
                  "used_for_selection": cand in (sel["candidate"], "smart_rule")}
         if cand == sel["candidate"]:
-            cr = data.calibration_rows(con, mcfg, rid, "test", score="score")
+            cr = data.calibration_rows(con, mcfg, rid, split, score="score")
             y, p = cr["y"].to_numpy(np.int8), cr["score"].to_numpy(np.float64)
             entry["row_metrics"] = _row_metrics(y, p)
             entry["labelled_rows"], entry["positive_rows"] = int(len(y)), int(y.sum())
@@ -868,7 +878,8 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[
                                                    "used_for_selection": True})
         entry["summary"] = s
         entry.update(ci[k])
-        _save_outcomes(mp["models"] / entry["run_id"], "test", window, code, cost, base,
+        _save_outcomes(mp["models"] / entry["run_id"], f"{split}_final" if rehearsal
+                       else "test", window, code, cost, base,
                        alerts[k])
         if k == "run_to_failure":
             continue
@@ -910,7 +921,10 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[
     results["wp1_baseline"] = {"failures": 4137, "cost": 4137 * costs.failure,
                                "note": "older data release; see D5"}
     results["lineage_started_at"] = lin.data["started_at"]
-    _json(results, mp["models"] / "test_results.json")
+    _json(results, mp["models"] / ("test_results.json" if not rehearsal
+                                    else f"rehearsal_{split}_results.json"))
+    if rehearsal:
+        return results
     lin.data["modeling"]["test"] = {"run_id": sel["run_id"], "cost": test_s["cost"],
                                     "h1": results["h1"], "forced": results["forced"]}
     log_mlflow_run(lin, mcfg, f"test-{sel['run_id']}",
@@ -934,3 +948,219 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool) -> dict[
 def money_ci(ci) -> str:
     return f"[${ci[0]:,.0f}, ${ci[1]:,.0f}]"
 
+
+TEST_TEMPLATE = """# Test evaluation (WP3 Task 4)
+
+The model chosen on val (`models/selection.json`, D16) was evaluated **once** on the
+test split (2025-01-01 → 2025-12-31), with τ and calibration frozen from val and no
+refit (D17). Every number below is generated by `dfp model report` from
+`models/test_results.json`.
+
+## Sources
+
+<!-- BEGIN auto:sources -->
+<!-- END auto:sources -->
+
+## Headline: test cost vs the WP1 baselines
+
+<!-- BEGIN auto:headline -->
+<!-- END auto:headline -->
+
+<!-- BEGIN auto:drive_level -->
+<!-- END auto:drive_level -->
+
+## H1 verdict
+
+<!-- BEGIN auto:h1 -->
+<!-- END auto:h1 -->
+
+## Stability per quarter
+
+<!-- BEGIN auto:quarters -->
+<!-- END auto:quarters -->
+
+## Recall by manufacturer
+
+<!-- BEGIN auto:manufacturer -->
+<!-- END auto:manufacturer -->
+
+## Cold start: drive models unseen in train
+
+<!-- BEGIN auto:cold_start -->
+<!-- END auto:cold_start -->
+
+## Val vs test
+
+<!-- BEGIN auto:gap -->
+<!-- END auto:gap -->
+
+## Sensitivity to the minimum lead time L
+
+<!-- BEGIN auto:sensitivity -->
+<!-- END auto:sensitivity -->
+
+## Row-level metrics on test
+
+<!-- BEGIN auto:row_level -->
+<!-- END auto:row_level -->
+
+## Figures
+
+<!-- BEGIN auto:figures -->
+<!-- END auto:figures -->
+
+## Appendix: other candidates on test (not used for selection)
+
+<!-- BEGIN auto:appendix -->
+<!-- END auto:appendix -->
+"""
+
+
+def test_sections(mcfg, res: dict[str, Any]) -> dict[str, str]:
+    from drive_failure.modeling import report as rp
+
+    sel = res["selection"]
+    chosen = sel["candidate"]
+    pol = res["policies"]
+    main = [c for c in ("run_to_failure", "smart_rule", chosen)]
+    sec: dict[str, str] = {}
+    test_runs = [f for f in rp.lineage_files("model test")]
+    rows = [["test run (`dfp model test`)", ", ".join(f"`{f}`" for f in test_runs[-1:])],
+            ["selection (`dfp model select`)",
+             ", ".join(f"`{f}`" for f in rp.lineage_files("model select")[-1:])],
+            ["selected run", f"`{sel['run_id']}` (τ = {sel['tau']:.6g}, "
+                             f"{sel['calibration']})"]]
+    sec["sources"] = rp.table(["item", "value"], rows, "ll")
+    if res["forced"]:
+        sec["sources"] += ("\n\n> **Warning:** this test evaluation was run with `--force` "
+                           "after an earlier test run: " + "; ".join(res["warnings"]))
+
+    def s(c):
+        return pol[c]["summary"]
+
+    sec["headline"] = rp.table(
+        ["policy", "test cost", "95% CI", "savings vs run to failure", "95% CI",
+         "savings %", "95% CI"],
+        [[rp.LABELS[c], rp.money(s(c)["cost"]), rp.money_ci(pol[c]["cost_ci"]),
+          rp.money(s(c)["savings"]), rp.money_ci(pol[c]["savings_ci"]),
+          rp.pct(s(c)["savings_pct"]), rp.pct_ci(pol[c]["savings_pct_ci"])] for c in main])
+    wp1 = res["wp1_baseline"]
+    sec["headline"] += (
+        f"\n\nRun to failure on this snapshot = {s('run_to_failure')['failures_in_window']:,}"
+        f" failures × $1,800 = {rp.money(s('run_to_failure')['cost'])}. WP1 used "
+        f"{wp1['failures']:,} × $1,800 = {rp.money(wp1['cost'])} from an older data release "
+        f"(D5). Against the WP1 figure the model's cost would be "
+        f"{rp.pct((wp1['cost'] - s(chosen)['cost']) / wp1['cost'])} lower; the table uses "
+        f"this snapshot's baseline so both sides count the same failures.")
+
+    sec["drive_level"] = rp.table(
+        ["policy", "τ", "TP", "early", "FP", "FN", "too late", "neutral", "precision",
+         "recall", "alerts/day"],
+        [[rp.LABELS[c], "-" if pol[c]["tau"] is None else f"{pol[c]['tau']:.4g}",
+          s(c)["tp"], s(c)["early"], s(c)["fp"], s(c)["fn"], s(c)["too_late"],
+          s(c)["neutral"], rp.pct(s(c)["precision"]), rp.pct(s(c)["recall"]),
+          f"{s(c)['alerts_per_day']:.1f}"] for c in main])
+
+    h = res["h1"]
+    pdiff = res["paired_differences"]
+    sec["h1"] = rp.table(
+        ["comparison", "cost difference (model − other)", "95% CI",
+         "P(model cheaper)", "cheaper on test", "holds within the CI"],
+        [[f"{rp.LABELS[chosen]} vs {rp.LABELS[o]}",
+          rp.money(s(chosen)["cost"] - s(o)["cost"]),
+          rp.money_ci(pdiff[f"{chosen} - {o}"]["cost_diff_ci"]),
+          rp.pct(pdiff[f"{chosen} - {o}"]["p_a_cheaper"]),
+          "yes" if h[f"beats_{o}"] else "no",
+          "yes" if h[f"beats_{o}_within_ci"] else "no"]
+         for o in ("run_to_failure", "smart_rule")])
+    ok = all(h[k] for k in ("beats_run_to_failure", "beats_smart_rule",
+                            "beats_run_to_failure_within_ci", "beats_smart_rule_within_ci"))
+    sec["h1"] += ("\n\n**H1 " + ("supported" if ok else "not fully supported") + ":** "
+                  + ("the model is cheaper than both baselines on test, and both paired 95% "
+                     "CIs of the difference are entirely below zero." if ok else
+                     "see the table: at least one comparison is not cheaper, or its CI "
+                     "includes zero."))
+
+    q_rows = []
+    for c in (chosen, "smart_rule"):
+        for q, v in pol[c]["quarters"].items():
+            q_rows.append([rp.LABELS[c], q, v["failures"], v["tp"], v["fn"],
+                           v["charged_alerts"], rp.money(v["cost"]),
+                           rp.money(v["baseline_cost"]), rp.pct(v["savings_pct"]),
+                           rp.pct(v["recall"])])
+    sec["quarters"] = rp.table(["policy", "quarter", "failures", "TP", "FN", "charged alerts",
+                                "cost", "run to failure", "savings %", "recall"], q_rows)
+    sec["quarters"] += ("\n\nAlert costs are booked in the quarter of the alert, missed "
+                        "failures in the quarter of the failure; the replay itself runs once "
+                        "over the year.")
+
+    man = pol[chosen]["by_manufacturer"]
+    rule_m = pol["smart_rule"]["by_manufacturer"]
+    sec["manufacturer"] = rp.table(
+        ["manufacturer", "drives", "failures", "model TP", "model recall", "rule recall"],
+        [[m, f"{v['drives']:,}", v["failures"], v["tp"], rp.pct(v["recall"]),
+          rp.pct(rule_m[m]["recall"])] for m, v in man.items()])
+
+    cs, csr = pol[chosen]["cold_start"], pol["smart_rule"]["cold_start"]
+    sec["cold_start"] = rp.table(
+        ["policy", "drives", "failures", "TP", "FP", "FN", "recall", "cost",
+         "run to failure"],
+        [[rp.LABELS[c], f"{v['drives']:,}", v["failures"], v["tp"], v["fp"], v["fn"],
+          rp.pct(v["recall"]), rp.money(v["cost"]), rp.money(v["baseline_cost"])]
+         for c, v in ((chosen, cs), ("smart_rule", csr))])
+    sec["cold_start"] += (f"\n\nUnseen models ({len(cs['models'])}): "
+                          + (", ".join(f"`{m}`" for m in cs["models"]) or "none") + ".")
+
+    g = res["val_vs_test"]
+    sec["gap"] = rp.table(
+        ["window", "drive-days scored", "cost", "cost per drive-day",
+         "run to failure per drive-day", "savings %", "recall"],
+        [[w, f"{g[w]['drive_days']:,}", rp.money(g[w]["cost"]),
+          f"${g[w]['cost_per_drive_day'] * 1000:,.3f} per 1,000",
+          f"${g[w]['baseline_per_drive_day'] * 1000:,.3f} per 1,000",
+          rp.pct(g[w]["savings_pct"]), rp.pct(g[w]["recall"])] for w in ("val", "test")])
+
+    lead = ["1", *[str(x) for x in mcfg["replay"]["sensitivity_lead_days"]]]
+    sec["sensitivity"] = rp.table(
+        ["policy", *[f"cost, L = {x}" for x in lead]],
+        [[rp.LABELS[c], rp.money(s(c)["cost"]),
+          *[rp.money(pol[c]["sensitivity"][x]["cost"]) for x in lead[1:]]]
+         for c in ("smart_rule", chosen)])
+
+    rm = pol[chosen]["row_metrics"]
+    sec["row_level"] = rp.table(
+        ["model", "labelled rows", "positive rows", "PR-AUC", "ROC-AUC", "Brier",
+         "log loss"],
+        [[rp.LABELS[chosen], f"{pol[chosen]['labelled_rows']:,}",
+          f"{pol[chosen]['positive_rows']:,}", f"{rm['pr_auc']:.4f}", f"{rm['roc_auc']:.4f}",
+          f"{rm['brier']:.6f}", f"{rm['log_loss']:.5f}"]])
+
+    sec["figures"] = ("![Test cost with CIs](figures/test_cost.png)\n\n"
+                      "![Test recall per quarter](figures/test_recall_quarter.png)")
+    extra = [c for c, v in pol.items() if not v.get("used_for_selection", True)]
+    sec["appendix"] = (rp.table(
+        ["candidate (not used for selection)", "τ (from val)", "test cost", "95% CI",
+         "savings %", "recall"],
+        [[rp.LABELS[c], f"{pol[c]['tau']:.4g}", rp.money(s(c)["cost"]),
+          rp.money_ci(pol[c]["cost_ci"]), rp.pct(s(c)["savings_pct"]),
+          rp.pct(s(c)["recall"])] for c in extra])
+        if extra else "Not run (`dfp model test --appendix` scores them).")
+    return sec
+
+
+def write_test_report(cfg, mcfg, res: dict[str, Any]) -> list[Path]:
+    from drive_failure.config import PROJECT_ROOT
+    from drive_failure.modeling import report as rp
+
+    figs = data.model_paths(mcfg)["figures"]
+    chosen = res["selection"]["candidate"]
+    rows = [{"candidate": c, "cost": res["policies"][c]["summary"]["cost"],
+             "cost_ci": res["policies"][c]["cost_ci"]}
+            for c in ("run_to_failure", "smart_rule", chosen)]
+    out = [rp.fig_test_cost(rows, figs / "test_cost.png"),
+           rp.fig_test_recall_quarter({c: res["policies"][c]["quarters"]
+                                       for c in (chosen, "smart_rule")},
+                                      figs / "test_recall_quarter.png")]
+    rp.write_sections(PROJECT_ROOT / TEST_DOC, test_sections(mcfg, res), TEST_TEMPLATE)
+    out.append(PROJECT_ROOT / TEST_DOC)
+    return out
