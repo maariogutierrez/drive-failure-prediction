@@ -39,6 +39,8 @@ look-ahead only.
 - **Decision (agreed at Checkpoint 1):** the baseline is recomputed from the pipeline's own
   failure events (first failure per drive) x (drive price + unplanned-failure cost) from the
   current cost table. `dfp summary` writes it to `data/gold/summary/baseline.json`.
+- **Result (full run):** 4,306 failure events in 2025 x $1,800 = **$7,750,800**
+  (WP1: 4,137 x $1,800 ~ $7.45M). See `docs/run_report.md`.
 
 ## D6 - Extra source columns are not carried
 

@@ -117,7 +117,9 @@ information and never become Gold features. A quality check enforces this.
 
 Total cost = TP × $300 + FP × $300 + FN × ($300 + $1,500), with prices taken from the
 versioned cost table in `config/costs/`. The run-to-failure baseline is recomputed from this
-snapshot's failure events (decision D5) and written to `data/gold/summary/baseline.json`.
+snapshot's failure events (decision D5) and written to `data/gold/summary/baseline.json`:
+2025 = 4,306 failure events × $1,800 = **$7,750,800**. Full-run results are in
+[`docs/run_report.md`](docs/run_report.md).
 
 ## Data licence and citation
 
