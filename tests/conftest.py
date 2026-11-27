@@ -122,3 +122,53 @@ def fetch_dicts(con, sql: str, params: list | None = None) -> list[dict]:
     cur = con.execute(sql, params or [])
     cols = [c[0] for c in cur.description]
     return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+# ------------------------------------------------------------------ modelling
+def make_gold_frame(n_drives: int = 300, n_days: int = 120, start: dt.date = START,
+                    seed: int = 0, split_of=None):
+    """A synthetic Gold-shaped DataFrame with every column the modelling layer reads.
+
+    split_of(date) -> split name; default: first 60% train, rest val.
+    Each drive fails with probability 5%; labels follow the Gold rules
+    (positive within 30 days, failure day excluded, post-failure rows).
+    """
+    import numpy as np
+    import pandas as pd
+
+    from drive_failure.config import load_modeling_config
+    from drive_failure.modeling.features import gold_columns
+
+    mcfg = load_modeling_config()
+    rng = np.random.default_rng(seed)
+    cut = start + dt.timedelta(days=int(n_days * 0.6))
+    split_of = split_of or (lambda d: "train" if d < cut else "val")
+    models = ["ST4000DM000", "ST8000NM0055", "HGST HMS5C4040BLE640", "TOSHIBA MG07ACA14TA",
+              "WDC WUH721414ALE6L4"]
+    manuf = {"ST": "Seagate", "HG": "HGST", "TO": "Toshiba", "WD": "WDC"}
+    rows = []
+    for i in range(n_drives):
+        serial = f"SN{i:05d}"
+        model = models[i % len(models)]
+        fail_day = int(rng.integers(10, n_days)) if rng.random() < 0.05 else None
+        for t in range(n_days):
+            date = start + dt.timedelta(days=t)
+            dtf = None if fail_day is None else fail_day - t
+            if dtf is None or dtf > 30:
+                status = "negative"
+            elif dtf >= 1:
+                status = "positive"
+            elif dtf == 0:
+                status = "excluded_failure_day"
+            else:
+                status = "post_failure"
+            rows.append({"serial_number": serial, "date": date, "split": split_of(date),
+                         "label_status": status, "days_to_failure": dtf,
+                         "label_fail_30d": (1 if status == "positive" else
+                                            0 if status == "negative" else None),
+                         "model_clean": model, "manufacturer": manuf[model[:2]]})
+    df = pd.DataFrame(rows)
+    for c in gold_columns(mcfg):
+        if c not in df:
+            df[c] = rng.random(len(df)).astype("float32") * 10
+    return df

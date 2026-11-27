@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import resource
 import subprocess
 import time
 from pathlib import Path
@@ -45,6 +46,20 @@ def current_cost_table(cost_dir: Path, today: dt.date | None = None) -> dict[str
             "source": row.get("source")}
 
 
+def peak_rss_mb() -> float:
+    """Peak resident memory of this process (Linux reports KB)."""
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+
+
+def gold_manifest_commits(gold_daily_root: Path) -> dict[str, str | None]:
+    """Commit that built each Gold month, from the partition manifests."""
+    out = {}
+    for f in sorted(gold_daily_root.glob("year=*/month=*/_manifest.json")):
+        key = f"{f.parent.parent.name[5:]}-{f.parent.name[6:]}"
+        out[key] = json.loads(f.read_text()).get("git_commit")
+    return out
+
+
 class Lineage:
     def __init__(self, command: str, runs_dir: Path):
         self.t0 = time.perf_counter()
@@ -77,8 +92,26 @@ class Lineage:
         if error:
             self.data["error"] = error
         self.data["wall_time_s"] = round(time.perf_counter() - self.t0, 1)
+        self.data["peak_rss_mb"] = peak_rss_mb()
         self.data["finished_at"] = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         path = self.runs_dir / f"{self.started.strftime('%Y%m%dT%H%M%SZ')}.json"
         path.write_text(json.dumps(self.data, indent=2, default=str))
         return path
+
+
+class ModelLineage(Lineage):
+    """Lineage of a `dfp model ...` run: the pipeline fields that apply, plus a
+    `modeling` section (D18). Written to the same runs/<timestamp>.json format."""
+
+    def __init__(self, command: str, runs_dir: Path, source: dict[str, Any],
+                 gold_commits: dict[str, str | None], cost_table: dict[str, Any],
+                 modeling_config: dict[str, Any]):
+        super().__init__(command, runs_dir)
+        for key in ("row_counts", "duplicates_removed", "flagged_rows"):
+            self.data.pop(key)
+        self.data["source"] = source
+        self.data["gold_manifest_commits"] = gold_commits
+        self.data["cost_table"] = cost_table
+        self.data["modeling_config"] = modeling_config
+        self.data["modeling"] = {}

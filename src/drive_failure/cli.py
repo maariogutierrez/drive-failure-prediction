@@ -101,6 +101,34 @@ def _print_table(rows: list[tuple]) -> None:
             typer.echo("  ".join("-" * w for w in widths))
 
 
+def _model_run(command: str, body) -> None:
+    """Run a `dfp model ...` body with lineage; failures exit non-zero."""
+    from drive_failure.config import load_modeling_config
+    from drive_failure.modeling.tracking import start_lineage
+
+    cfg, mcfg = load_pipeline_config(), load_modeling_config()
+    lin = start_lineage(f"model {command}", cfg, mcfg)
+    try:
+        body(cfg, mcfg, lin)
+    except Exception as exc:
+        path = lin.write("failed", error=f"{type(exc).__name__}: {exc}")
+        typer.secho(f"model {command} FAILED: {type(exc).__name__}: {exc}", fg="red", err=True)
+        typer.echo(f"lineage: {path}")
+        raise typer.Exit(code=1) from exc
+    path = lin.write("success")
+    typer.echo(f"peak memory: {lin.data['peak_rss_mb']:,.0f} MB")
+    typer.echo(f"lineage: {path}")
+
+
+@model_app.command("sample")
+def model_sample() -> None:
+    """Training sample (D11), train-window encoder stats, window facts and the
+    never-alert consistency check on val and test (no model, no test labels used)."""
+    from drive_failure.modeling import evaluate
+
+    _model_run("sample", evaluate.run_sample)
+
+
 @app.command("check-source")
 def check_source() -> None:
     """Step 0: pin the latest Iceberg snapshot and write docs/source_check.md."""

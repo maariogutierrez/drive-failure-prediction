@@ -69,3 +69,11 @@ def run_file(con, relpath: str, params: dict[str, Any] | None = None) -> None:
 def sql_path(path: Path) -> str:
     """A filesystem path as a SQL string literal."""
     return str_lit(str(path))
+
+
+def query(con, relpath: str, params: dict[str, Any] | None = None):
+    """Run a single-SELECT SQL file and return the DuckDB result."""
+    stmts = split_statements(render(load(relpath), params or {}))
+    if len(stmts) != 1:
+        raise ValueError(f"{relpath}: expected exactly one statement, got {len(stmts)}")
+    return con.execute(stmts[0])
