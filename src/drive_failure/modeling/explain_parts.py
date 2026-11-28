@@ -9,6 +9,7 @@ test_results.json (checked by explain.frozen_files).
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from drive_failure.lineage import ModelLineage
 from drive_failure.modeling import data
 from drive_failure.modeling import explain as ex
 from drive_failure.modeling.features import feature_projection, gold_columns
-from drive_failure.modeling.replay import Costs
+from drive_failure.modeling.replay import NO_ALERT, Costs, Window, day_number, outcomes
 from drive_failure.pipeline import parquet_relation
 from drive_failure.sql_runner import query, str_lit
 
@@ -164,6 +165,398 @@ def setup(con, ctx: Ctx) -> dict[str, Any]:
     return {"t_star": t_star, "logit_ref": ref["logit_ref"], "reference_rows": ref["rows"]}
 
 
+# ====================================================== val contributions (cache)
+CONTRIB_COLS = ["serial_number", "date", "label_status", "days_to_failure", "manufacturer",
+                "model_clean", "is_missing_smart_187", "is_missing_smart_188"]
+
+
+def val_contributions(con, ctx: Ctx) -> Path:
+    """Per-row family contributions for every eligible val row (cached parquet)."""
+    root = ctx.data_out / "val_contrib"
+    missing_cols = np.array([s.startswith("is_missing_") for s in ctx.expl.source])
+    for month in data.split_months(ctx.cfg, "val"):
+        f = root / f"month={month:%Y-%m}" / "part-0.parquet"
+        if f.exists() and not ctx.force:
+            continue
+        parts = []
+        for b in data.iter_eligible_batches(con, ctx.cfg, ctx.mcfg, "val", month):
+            Z = matrix(ctx, b)
+            colc = ctx.expl.column_contributions(Z)
+            C = colc @ ctx.expl.membership
+            part = b[CONTRIB_COLS].copy()
+            part["logit"] = ctx.expl.logit(Z)
+            for k, fam in enumerate(ctx.fam):
+                part[f"c_{fam}"] = C[:, k].astype(np.float32)
+            part["c_missing_flags"] = colc[:, missing_cols].sum(axis=1).astype(np.float32)
+            parts.append(part)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        pd.concat(parts, ignore_index=True).to_parquet(f, index=False, compression="zstd")
+    return root
+
+
+@dataclass
+class ValArrays:
+    """All eligible val rows, sorted by (drive, day), for vectorized replays."""
+
+    window: Window
+    drive: np.ndarray
+    day: np.ndarray
+    month: np.ndarray
+    logit: np.ndarray
+    contrib: np.ndarray          # (n, n_families) float32
+    missing: np.ndarray          # c_missing_flags
+    y: np.ndarray                # 1 positive, 0 negative, -1 other eligible
+    manufacturer: np.ndarray
+    model_clean: np.ndarray
+    missing_187: np.ndarray
+    missing_188: np.ndarray
+
+
+def load_val_arrays(con, ctx: Ctx) -> ValArrays:
+    from drive_failure.modeling.evaluate import load_window
+
+    df = pd.read_parquet(ctx.data_out / "val_contrib")
+    window = load_window(con, ctx.cfg, ctx.mcfg, "val")
+    drive = window.drive_index(df["serial_number"])
+    day = day_number(df["date"])
+    order = np.lexsort((day, drive))
+    df = df.iloc[order].reset_index(drop=True)
+    y = np.where(df["label_status"] == "positive", 1,
+                 np.where(df["label_status"] == "negative", 0, -1)).astype(np.int8)
+    return ValArrays(window, drive[order], day[order],
+                     pd.to_datetime(df["date"]).dt.month.to_numpy(),
+                     df["logit"].to_numpy(np.float64),
+                     df[[f"c_{f}" for f in ctx.fam]].to_numpy(np.float32),
+                     df["c_missing_flags"].to_numpy(np.float32), y,
+                     df["manufacturer"].astype(str).to_numpy(),
+                     df["model_clean"].astype(str).to_numpy(),
+                     df["is_missing_smart_187"].to_numpy() > 0.5,
+                     df["is_missing_smart_188"].to_numpy() > 0.5)
+
+
+def first_alert_days(drive: np.ndarray, day: np.ndarray, logit: np.ndarray, t_star: float,
+                     n_drives: int) -> np.ndarray:
+    """Alert day per drive at a fixed threshold: the first row (sorted by drive, day)
+    with logit >= t*. Equivalent to the replay's running-max records for one tau."""
+    alert = np.full(n_drives, NO_ALERT, dtype=np.int64)
+    hit = np.flatnonzero(logit >= t_star)
+    if len(hit):
+        d, first = np.unique(drive[hit], return_index=True)
+        alert[d] = day[hit[first]]
+    return alert
+
+
+def replay_cost(ctx: Ctx, v: ValArrays, logit: np.ndarray) -> tuple[float, np.ndarray]:
+    L, H = int(ctx.mcfg["replay"]["min_lead_days"]), int(ctx.mcfg["replay"]["horizon_days"])
+    alert = first_alert_days(v.drive, v.day, logit, ctx.t_star, v.window.n_drives)
+    code, cost, _ = outcomes(v.window, alert, ctx.costs, L, H)
+    return float(cost.sum()), code
+
+
+def pr_auc(ctx: Ctx, v: ValArrays, logit: np.ndarray) -> float:
+    from sklearn.metrics import average_precision_score
+
+    lab = v.y >= 0
+    return float(average_precision_score(
+        v.y[lab], ex.final_score(logit[lab], ctx.cal, ctx.sel["beta"])))
+
+
+# ================================================================== permutation
+def permutation_importance(ctx: Ctx, v: ValArrays, base_cost: float,
+                           base_prauc: float) -> dict[str, Any]:
+    """D30 (b, c): shuffle one family's columns jointly across drives within each month.
+    The model is linear, so this equals shuffling the family's per-row contribution:
+    logit' = logit − c_F + c_F[perm]. Re-replayed at the frozen t*."""
+    p = ctx.mcfg["explain"]["permutation"]
+    rng = np.random.default_rng(int(p["seed"]))
+    month_idx = [np.flatnonzero(v.month == m) for m in np.unique(v.month)]
+    out = {}
+    for k, fam in enumerate(ctx.fam):
+        c = v.contrib[:, k].astype(np.float64)
+        d_cost, d_auc = [], []
+        for _ in range(int(p["repeats"])):
+            shuffled = c.copy()
+            for idx in month_idx:
+                shuffled[idx] = c[rng.permutation(idx)]
+            logit = v.logit - c + shuffled
+            d_cost.append(replay_cost(ctx, v, logit)[0] - base_cost)
+            d_auc.append(base_prauc - pr_auc(ctx, v, logit))
+        out[fam] = {"delta_cost": d_cost, "delta_cost_mean": float(np.mean(d_cost)),
+                    "delta_pr_auc": d_auc, "delta_pr_auc_mean": float(np.mean(d_auc))}
+        typer.echo(f"  permutation {fam:14s} Δcost ${np.mean(d_cost):>11,.0f}  "
+                   f"ΔPR-AUC {np.mean(d_auc):.4f}")
+    return out
+
+
+# ================================================================ effect curves
+def scenario_frame(ctx: Ctx, n: int) -> pd.DataFrame:
+    """n Gold-shaped rows with every numeric column NaN and valid categories."""
+    cols = gold_columns(ctx.mcfg)
+    df = pd.DataFrame({c: np.full(n, np.nan, dtype=np.float32) for c in cols})
+    df["model_clean"] = ctx.enc.categories["model_clean"][0]
+    df["manufacturer"] = ctx.enc.categories["manufacturer"][0]
+    return df
+
+
+def smart_scenario(attr: int, v: np.ndarray, kind: str) -> dict[str, np.ndarray]:
+    """Coherent values of one SMART family at level v (D33):
+    steady - the counter has been at v for 30+ days (no recent change);
+    jump   - the counter rose from 0 to v today."""
+    pos = v > 0
+    s = {f"smart_{attr}_raw": v, f"smart_{attr}_log1p": np.log1p(v),
+         f"smart_{attr}_max_7d": v, f"is_missing_smart_{attr}": np.zeros_like(v)}
+    if kind == "steady":
+        s.update({f"smart_{attr}_delta_{k}": np.zeros_like(v) for k in ("1d", "7d", "30d")})
+        s[f"smart_{attr}_n_increase_days_30d"] = np.zeros_like(v)
+        s[f"smart_{attr}_days_since_first_nonzero"] = np.where(pos, 30.0, np.nan)
+    else:
+        s.update({f"smart_{attr}_delta_{k}": v for k in ("1d", "7d", "30d")})
+        s[f"smart_{attr}_n_increase_days_30d"] = pos.astype(float)
+        s[f"smart_{attr}_days_since_first_nonzero"] = np.where(pos, 0.0, np.nan)
+    return s
+
+
+def family_effect(ctx: Ctx, fam: str, values: dict[str, np.ndarray]) -> np.ndarray:
+    """Contribution of one family (log-odds vs the healthy reference) for scenario rows;
+    every other family stays at the reference (contribution 0)."""
+    n = len(next(iter(values.values())))
+    df = scenario_frame(ctx, n)
+    for col, val in values.items():
+        df[col] = np.asarray(val, dtype=np.float32)
+    Z = matrix(ctx, df)
+    cols = ctx.expl.family_columns(fam)
+    return ((Z[:, cols] - ctx.expl.z_ref[cols]) * ctx.expl.w[cols]).sum(axis=1)
+
+
+def effect_curves(ctx: Ctx, alerts: pd.DataFrame) -> dict[str, Any]:
+    """Effect of each SMART family and of age, from the healthy reference to the p99
+    of val alerts; monotonicity check (D33)."""
+    ec = ctx.mcfg["explain"]["effect_curves"]
+    q, n = float(ec["quantile"]), int(ec["points"])
+    out = {}
+    for attr in (5, 187, 188, 197, 198):
+        fam = f"smart_{attr}"
+        vals = alerts[f"smart_{attr}_raw"].dropna()
+        top = max(float(vals.quantile(q)) if len(vals) else 1.0, 1.0)
+        grid = np.unique(np.r_[0.0, np.geomspace(1, top, n - 1).round()])
+        curves = {k: ctx.expl.logit_ref + family_effect(ctx, fam, smart_scenario(attr, grid, k))
+                  for k in ("steady", "jump")}
+        out[fam] = _curve_summary(ctx, grid, curves, vals)
+    ages = alerts["age_years"].dropna()
+    # age has no "healthy zero": the curve spans the observed range of alerted drives
+    grid = np.linspace(float(ages.quantile(1 - q)), float(ages.quantile(q)), n)
+    age_vals = {"age_years": grid, "power_on_hours": grid * 8760,
+                "is_missing_smart_9": np.zeros_like(grid), "flag_poh_invalid": np.zeros_like(grid)}
+    out["age"] = _curve_summary(ctx, grid, {"steady": ctx.expl.logit_ref
+                                            + family_effect(ctx, "age", age_vals)}, ages)
+    return out
+
+
+def _curve_summary(ctx: Ctx, grid, curves: dict[str, np.ndarray], rug) -> dict[str, Any]:
+    res = {"x": grid.tolist(), "rug": np.asarray(rug, dtype=float).round(3).tolist()}
+    for k, y in curves.items():
+        drops = np.minimum(np.diff(y), 0)
+        res[k] = {"logit": y.tolist(), "monotone": bool((drops >= -1e-9).all()),
+                  "largest_drop": float(-drops.min()) if len(drops) else 0.0,
+                  "largest_drop_at": float(grid[int(np.argmin(drops)) + 1])
+                  if len(drops) and drops.min() < -1e-9 else None,
+                  "crosses_t_star_at": (float(grid[int(np.argmax(y >= ctx.t_star))])
+                                        if (y >= ctx.t_star).any() else None)}
+    return res
+
+
+# ============================================================ missingness proxy
+def reported_zero_shift(ctx: Ctx, attr: int) -> float:
+    """Contribution change of a SMART family when a drive that does NOT report it is
+    treated as reporting 0 (counter at 0, never above 0)."""
+    fam = f"smart_{attr}"
+    missing = {f"smart_{attr}_{s}": np.array([np.nan]) for s in
+               ("raw", "log1p", "delta_1d", "delta_7d", "delta_30d", "max_7d",
+                "days_since_first_nonzero")}
+    missing[f"smart_{attr}_n_increase_days_30d"] = np.array([0.0])   # Gold: 0 when missing
+    missing[f"is_missing_smart_{attr}"] = np.array([1.0])
+    zero = smart_scenario(attr, np.array([0.0]), "steady")
+    return float(family_effect(ctx, fam, zero)[0] - family_effect(ctx, fam, missing)[0])
+
+
+def manufacturer_profile(ctx: Ctx, v: ValArrays, base_code: np.ndarray) -> dict[str, Any]:
+    from drive_failure.modeling.replay import TP
+
+    out = {}
+    drive_manuf = pd.Series(v.manufacturer).groupby(v.drive).first()
+    in_w = v.window.fails_in_window
+    for m in sorted(np.unique(v.manufacturer)):
+        rows = v.manufacturer == m
+        c = v.contrib[rows].astype(np.float64)
+        dmask = np.zeros(v.window.n_drives, dtype=bool)
+        dmask[drive_manuf.index[drive_manuf == m].to_numpy()] = True
+        fails = int((in_w & dmask).sum())
+        out[m] = {
+            "rows": int(rows.sum()),
+            "mean_contribution": dict(zip(ctx.fam, c.mean(axis=0).tolist(), strict=True)),
+            "mean_missing_flags": float(v.missing[rows].mean()),
+            "mean_abs_total": float(np.abs(c).sum(axis=1).mean()),
+            "missing_share_of_abs": float(np.abs(v.missing[rows]).mean()
+                                          / np.abs(c).sum(axis=1).mean()),
+            "mean_logit": float(v.logit[rows].mean()),
+            "share_rows_above_t_star": float((v.logit[rows] >= ctx.t_star).mean()),
+            "val_failures": fails,
+            "val_recall": (int(((base_code == TP) & dmask).sum()) / fails) if fails else None,
+        }
+    return out
+
+
+def missing_counterfactual_val(ctx: Ctx, v: ValArrays, shifts: dict[int, float],
+                               raw_missing: dict[int, np.ndarray]) -> dict[str, Any]:
+    """Val replay with SMART 187/188 'treated as reported zero' for drives missing them."""
+    from drive_failure.modeling.replay import TP
+
+    logit = v.logit.copy()
+    for attr, shift in shifts.items():
+        logit[raw_missing[attr]] += shift
+    cost, code = replay_cost(ctx, v, logit)
+    drive_manuf = pd.Series(v.manufacturer).groupby(v.drive).first()
+    by = {}
+    for m in sorted(np.unique(v.manufacturer)):
+        dmask = np.zeros(v.window.n_drives, dtype=bool)
+        dmask[drive_manuf.index[drive_manuf == m].to_numpy()] = True
+        fails = int((v.window.fails_in_window & dmask).sum())
+        by[m] = {"failures": fails,
+                 "recall": (int(((code == TP) & dmask).sum()) / fails) if fails else None}
+    return {"cost": cost, "by_manufacturer": by}
+
+
+def missing_counterfactual_test(con, ctx: Ctx, shifts: dict[int, float]) -> dict[str, Any]:
+    """Test 2025 replay with 187/188 treated as reported zero (D33). Uses the stored
+    test predictions (score_raw = σ(logit)) and the Gold missing flags; t* is frozen."""
+    from drive_failure.modeling.evaluate import load_window
+    from drive_failure.modeling.replay import TP
+
+    window = load_window(con, ctx.cfg, ctx.mcfg, "test")
+    preds = data.predictions_relation(ctx.mcfg, ctx.rid, "test")
+    # logit + shift >= t*  <=>  score_raw >= σ(t* − shift): no logs of 0 or 1 needed.
+    shift_sql = " + ".join(f"CASE WHEN g.is_missing_smart_{a} THEN {s!r} ELSE 0 END"
+                           for a, s in shifts.items())
+    first, first_base = {}, {}
+    for month in data.split_months(ctx.cfg, "test"):
+        rows = con.execute(f"""
+            SELECT p.serial_number,
+                   min(p.date) FILTER (WHERE p.score_raw >= 1 / (1 + exp(-({ctx.t_star!r}
+                                        - ({shift_sql}))))) AS cf_alert,
+                   min(p.date) FILTER (WHERE p.score_raw >= 1 / (1 + exp(-{ctx.t_star!r})))
+                                                                   AS base_alert
+            FROM {preds} p
+            JOIN {gold_rel(ctx.cfg, 'test', month)} g USING (serial_number, date)
+            GROUP BY p.serial_number""").fetchall()
+        for s, cf, b in rows:
+            if cf is not None:
+                first.setdefault(s, cf)
+            if b is not None:
+                first_base.setdefault(s, b)
+
+    def to_alert(d: dict) -> np.ndarray:
+        a = np.full(window.n_drives, NO_ALERT, dtype=np.int64)
+        if d:
+            a[window.drive_index(list(d))] = day_number(list(d.values()))
+        return a
+
+    alert, base_alert = to_alert(first), to_alert(first_base)
+    stored = pd.read_parquet(data.model_paths(ctx.mcfg)["models"] / ctx.rid
+                             / "test_outcomes.parquet")
+    if not (stored["alert_day"].to_numpy() == base_alert).all():
+        raise RuntimeError("score_raw >= σ(t*) does not reproduce the frozen 2025 alerts")
+    L, H = int(ctx.mcfg["replay"]["min_lead_days"]), int(ctx.mcfg["replay"]["horizon_days"])
+    code, cost, base = outcomes(window, alert, ctx.costs, L, H)
+    from drive_failure.modeling.evaluate import _drive_attributes
+
+    attrs = _drive_attributes(ctx.cfg, window)
+    by = {}
+    for m in sorted(attrs["manufacturer"].dropna().unique()):
+        dmask = (attrs["manufacturer"] == m).to_numpy()
+        fails = int((window.fails_in_window & dmask).sum())
+        by[m] = {"failures": fails,
+                 "recall": (int(((code == TP) & dmask).sum()) / fails) if fails else None,
+                 "cost": float(cost[dmask].sum()), "baseline": float(base[dmask].sum())}
+    return {"cost": float(cost.sum()), "baseline": float(base.sum()), "by_manufacturer": by}
+
+
+# ======================================================================== global
+def run_global(con, ctx: Ctx) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    val_contributions(con, ctx)
+    v = load_val_arrays(con, ctx)
+    typer.echo(f"val rows {len(v.logit):,}, drives {v.window.n_drives:,}")
+
+    # consistency with the frozen evaluation (t* reproduces the val alerts and cost)
+    base_cost, base_code = replay_cost(ctx, v, v.logit)
+    base_alert = first_alert_days(v.drive, v.day, v.logit, ctx.t_star, v.window.n_drives)
+    run_dir = data.model_paths(ctx.mcfg)["models"] / ctx.rid
+    stored = pd.read_parquet(run_dir / "val_outcomes.parquet")
+    same_alerts = bool((stored["alert_day"].to_numpy() == base_alert).all())
+    meta = json.loads((run_dir / "meta.json").read_text())
+    base_prauc = pr_auc(ctx, v, v.logit)
+    check = {"val_cost": base_cost, "val_cost_frozen": meta["val"]["cost"],
+             "alerts_identical_to_frozen": same_alerts,
+             "pr_auc": base_prauc, "pr_auc_frozen": meta["val_row_metrics"]["pr_auc"]}
+    if not same_alerts or abs(base_cost - meta["val"]["cost"]) > 1e-6:
+        raise RuntimeError(f"logit replay at t* does not reproduce the frozen val run: {check}")
+    typer.echo(f"check: val cost ${base_cost:,.0f} = frozen; alerts identical; PR-AUC "
+               f"{base_prauc:.6f} vs {meta['val_row_metrics']['pr_auc']:.6f}")
+
+    # (a) mean |family contribution|: all rows and alert rows
+    alert_rows = np.zeros(len(v.logit), dtype=bool)
+    hit = np.flatnonzero(v.logit >= ctx.t_star)
+    _, first = np.unique(v.drive[hit], return_index=True)
+    alert_rows[hit[first]] = True
+    view_a = {
+        "all_rows": dict(zip(ctx.fam, np.abs(v.contrib).mean(axis=0).tolist(), strict=True)),
+        "alert_rows": dict(zip(ctx.fam, np.abs(v.contrib[alert_rows]).mean(axis=0).tolist(),
+                               strict=True)),
+        "alert_rows_signed": dict(zip(ctx.fam, v.contrib[alert_rows].mean(axis=0).tolist(),
+                                      strict=True)),
+        "n_alert_rows": int(alert_rows.sum()),
+    }
+    perm = permutation_importance(ctx, v, base_cost, base_prauc)
+
+    # effect curves on val alert rows (raw values)
+    keys = pd.DataFrame({"serial_number": v.window.serials[v.drive[alert_rows]],
+                         "date": pd.to_datetime(v.day[alert_rows], unit="D")})
+    con.register("alert_keys", keys)
+    alerts = explain_rows(con, ctx, "val", ["positive", "negative", "censored_removed",
+                                            "censored_period_end"], 0.0, "alert_keys")
+    curves = effect_curves(ctx, alerts)
+
+    # missingness proxy
+    shifts = {a: reported_zero_shift(ctx, a) for a in (187, 188)}
+    v_missing = {187: v.missing_187, 188: v.missing_188}
+    manuf = manufacturer_profile(ctx, v, base_code)
+    cf_val = missing_counterfactual_val(ctx, v, shifts, v_missing)
+    cf_test = missing_counterfactual_test(con, ctx, shifts)
+    res = {
+        "t_star": ctx.t_star, "check": check, "view_a": view_a, "permutation": perm,
+        "effect_curves": curves, "reported_zero_shift": shifts,
+        "manufacturer_profile_val": manuf,
+        "missing_counterfactual": {"val": cf_val, "test": cf_test},
+        "seconds": round(time.perf_counter() - t0, 1),
+    }
+    res["ranks"] = ranks(ctx, res)
+    ex.write_json(res, ctx.out / "global.json")
+    return res
+
+
+def ranks(ctx: Ctx, res: dict[str, Any]) -> dict[str, dict[str, int]]:
+    def rank(scores: dict[str, float]) -> dict[str, int]:
+        order = sorted(scores, key=lambda f: -scores[f])
+        return {f: order.index(f) + 1 for f in scores}
+
+    return {"abs_contribution_all": rank(res["view_a"]["all_rows"]),
+            "abs_contribution_alerts": rank(res["view_a"]["alert_rows"]),
+            "permutation_cost": rank({f: v["delta_cost_mean"]
+                                      for f, v in res["permutation"].items()}),
+            "permutation_pr_auc": rank({f: v["delta_pr_auc_mean"]
+                                        for f, v in res["permutation"].items()})}
+
+
 # ====================================================================== entry
 def run_explain(cfg, mcfg, lin: ModelLineage, part: str, force: bool) -> None:
     with ex.frozen_files(frozen_paths(mcfg)):
@@ -172,4 +565,8 @@ def run_explain(cfg, mcfg, lin: ModelLineage, part: str, force: bool) -> None:
         lin.data["modeling"]["explain"] = {"run_id": ctx.rid, "part": part,
                                            "setup": setup(con, ctx)}
         typer.echo(f"t* = {ctx.t_star:.6f}, logit_ref = {ctx.expl.logit_ref:.4f}")
+        if part in ("global", "all"):
+            g = run_global(con, ctx)
+            lin.data["modeling"]["explain"]["global"] = {"ranks": g["ranks"],
+                                                         "check": g["check"]}
         con.close()

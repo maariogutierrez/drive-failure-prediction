@@ -164,3 +164,94 @@ def test_frozen_config_ignores_only_the_explain_section(monkeypatch):
     changed["sample"]["beta"] = 0.5
     with pytest.raises(ex.FrozenSelectionError, match="sample"):
         ex.check_frozen_config(sel, changed)
+
+
+# ------------------------------------------------------- global drivers (D30)
+def _toy_val(n_drives=300, n_days=40, seed=0):
+    """Synthetic val arrays: 2 families, drives sorted by (drive, day)."""
+    import datetime as dt
+
+    import pandas as pd
+
+    from drive_failure.modeling.explain_parts import ValArrays
+    from drive_failure.modeling.replay import Window
+
+    rng = np.random.default_rng(seed)
+    start = dt.date(2024, 10, 1)
+    fail = [start + dt.timedelta(days=int(rng.integers(5, n_days))) if rng.random() < 0.1
+            else None for _ in range(n_drives)]
+    window = Window.from_frame(pd.DataFrame({"serial_number": [f"S{i:04d}" for i in
+                                                               range(n_drives)],
+                                             "first_failure_date": fail}),
+                               start, start + dt.timedelta(days=n_days - 1))
+    drive = np.repeat(np.arange(n_drives), n_days)
+    day = np.tile(np.arange(n_days), n_drives) + window.start
+    risky = np.isin(drive, [i for i, f in enumerate(fail) if f is not None])
+    c_signal = np.where(risky, rng.normal(3, 1, len(drive)), rng.normal(0, 1, len(drive)))
+    c_const = np.full(len(drive), 0.7)
+    contrib = np.c_[c_signal, c_const].astype(np.float32)
+    logit = -2.0 + contrib.sum(axis=1)
+    y = np.where(risky, 1, 0).astype(np.int8)
+    month = (day - window.start) // 20
+    v = ValArrays(window, drive, day, month, logit.astype(np.float64), contrib,
+                  np.zeros(len(drive), np.float32), y, np.array(["X"] * len(drive)),
+                  np.array(["M"] * len(drive)), np.zeros(len(drive), bool),
+                  np.zeros(len(drive), bool))
+    return v
+
+
+class _Ctx:
+    """The parts of explain_parts.Ctx the permutation code uses."""
+
+    def __init__(self):
+        from drive_failure.modeling.replay import Costs
+
+        self.mcfg = MCFG
+        self.t_star = 1.5
+        self.costs = Costs(300.0, 1500.0)
+        self.fam = ["signal", "constant"]
+        self.cal = Calibrator("none")
+        self.sel = {"beta": 1.0}
+
+
+def test_permutation_is_deterministic_and_constant_family_is_free():
+    from drive_failure.modeling.explain_parts import permutation_importance, pr_auc, replay_cost
+
+    v, ctx = _toy_val(), _Ctx()
+    base_cost, _ = replay_cost(ctx, v, v.logit)
+    base_auc = pr_auc(ctx, v, v.logit)
+    a = permutation_importance(ctx, v, base_cost, base_auc)
+    b = permutation_importance(ctx, v, base_cost, base_auc)
+    assert a == b                                          # seeded
+    assert a["constant"]["delta_cost"] == [0.0, 0.0, 0.0]  # nothing to shuffle
+    assert a["constant"]["delta_pr_auc_mean"] == pytest.approx(0.0)
+    assert a["signal"]["delta_cost_mean"] > 0              # shuffling the signal hurts
+
+
+def test_fixed_threshold_alert_equals_replay_records():
+    import pandas as pd
+
+    from drive_failure.modeling.explain_parts import first_alert_days
+    from drive_failure.modeling.replay import Records, first_alert
+
+    v = _toy_val(seed=3)
+    scores = pd.DataFrame({"serial_number": v.window.serials[v.drive],
+                           "date": pd.to_datetime(v.day, unit="D"), "score": v.logit})
+    rec = Records.from_frame(scores, v.window)
+    for t in (0.0, 1.5, 3.0):
+        np.testing.assert_array_equal(
+            first_alert_days(v.drive, v.day, v.logit, t, v.window.n_drives),
+            first_alert(rec, v.window.n_drives, t))
+
+
+def test_smart_scenarios_are_coherent():
+    from drive_failure.modeling.explain_parts import smart_scenario
+
+    v = np.array([0.0, 4.0])
+    steady, jump = smart_scenario(197, v, "steady"), smart_scenario(197, v, "jump")
+    assert steady["smart_197_delta_7d"].tolist() == [0.0, 0.0]
+    assert jump["smart_197_delta_7d"].tolist() == [0.0, 4.0]
+    assert np.isnan(steady["smart_197_days_since_first_nonzero"][0])
+    assert steady["smart_197_days_since_first_nonzero"][1] == 30.0
+    assert jump["smart_197_n_increase_days_30d"].tolist() == [0.0, 1.0]
+
