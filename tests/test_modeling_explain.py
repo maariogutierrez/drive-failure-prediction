@@ -302,3 +302,43 @@ def test_counterfactual_wording():
         "Would not have been flagged if no more than 1 critical SMART counter had been above 0."
     assert "several families" in ex.counterfactual_text(None, None, None)
 
+
+# ------------------------------------------------- LightGBM second opinion (D29)
+def test_lightgbm_pred_contrib_sums_and_grouping():
+    from drive_failure.modeling.models import resolved_spec
+
+    df = make_gold_frame(n_drives=150, n_days=100, seed=21)
+    con = duckdb.connect()
+    con.register("gold_df", df)
+    create_training_sample(con, "gold_df", {**MCFG, "sample": {**MCFG["sample"], "beta": 0.3}})
+    sample = con.execute("SELECT * FROM training_sample").df()
+    enc = TrainEncoders.fit(afr_stats_query(con, "gold_df", MCFG), sample, MCFG)
+    mcfg = copy.deepcopy(MCFG)
+    mcfg["candidates"]["lgbm_b"]["num_boost_round"] = 15
+    cols = feature_set(mcfg, "model_a")
+    params = grid_points(mcfg["candidates"]["lgbm_b"])[0]
+    assert resolved_spec(mcfg, "lgbm_a")["features"] == "model_a"
+    model = make_candidate("lgbm_a", params, mcfg, cols, enc)
+    X = enc.transform(sample, cols, mcfg, oof=True)
+    y = sample["label_fail_30d"].to_numpy()
+    model.fit(X, y, X, y)
+    contrib = model.booster.predict(X, pred_contrib=True)
+    raw = model.booster.predict(X, raw_score=True)
+    np.testing.assert_allclose(contrib.sum(axis=1), raw, atol=1e-6)
+    fam_of = ex.column_family(mcfg, secondary=True)
+    keys = list(ex.families(mcfg, secondary=True))
+    M = np.zeros((len(cols), len(keys)))
+    for j, c in enumerate(cols):
+        M[j, keys.index(fam_of[c])] = 1.0
+    G = contrib[:, :-1] @ M
+    np.testing.assert_allclose(G.sum(axis=1) + contrib[:, -1], raw, atol=1e-6)
+    assert G.shape[1] == 9 + 14
+
+
+def test_spearman_and_ranks():
+    from drive_failure.modeling.explain_parts import rank_of, spearman
+
+    r = rank_of({"a": 3.0, "b": 1.0, "c": 2.0})
+    assert r == {"a": 1, "c": 2, "b": 3}
+    assert spearman(r, r) == pytest.approx(1.0)
+    assert spearman(r, {"a": 3, "c": 2, "b": 1}) == pytest.approx(-1.0)

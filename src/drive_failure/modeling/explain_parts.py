@@ -745,6 +745,190 @@ def render_local(ctx: Ctx, al: pd.DataFrame, missed: pd.DataFrame, no_row: int,
     ex.write_json(summary, ctx.out / "local.json")
     return summary
 
+# ============================================== explanation sample (D29, D31)
+def val_sample(con, ctx: Ctx) -> pd.DataFrame:
+    """Fixed val sample for TreeSHAP and the stability refits: an md5 hash sample of
+    eligible rows plus every val alert row of the frozen model (cached)."""
+    f = ctx.data_out / "val_sample.parquet"
+    if f.exists() and not ctx.force:
+        return pd.read_parquet(f)
+    run_dir = data.model_paths(ctx.mcfg)["models"] / ctx.rid
+    oc = pd.read_parquet(run_dir / "val_outcomes.parquet")
+    keys = oc[oc["alert_day"] >= 0][["serial_number"]].copy()
+    keys["date"] = pd.to_datetime(oc.loc[oc["alert_day"] >= 0, "alert_day"], unit="D")
+    con.register("val_alert_keys", keys)
+    df = explain_rows(con, ctx, "val", ctx.mcfg["replay"]["eligible_status"],
+                      float(ctx.mcfg["explain"]["sample"]["rate"]), "val_alert_keys")
+    df["date"] = pd.to_datetime(df["date"])
+    df["is_alert_row"] = df.set_index(["serial_number", "date"]).index.isin(
+        keys.set_index(["serial_number", "date"]).index)
+    df.to_parquet(f, index=False)
+    return df
+
+
+def rank_of(scores: dict[str, float]) -> dict[str, int]:
+    order = sorted(scores, key=lambda f: -scores[f])
+    return {f: order.index(f) + 1 for f in scores}
+
+
+def spearman(a: dict[str, int], b: dict[str, int]) -> float:
+    keys = sorted(set(a) & set(b))
+    x = pd.Series([a[k] for k in keys]).rank().to_numpy()
+    y = pd.Series([b[k] for k in keys]).rank().to_numpy()
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+# ================================================================= stability (D31)
+def _refit(model_spec: tuple, X: pd.DataFrame, y: np.ndarray, idx: np.ndarray):
+    """One drive-level bootstrap refit of the selected LR (same features, C,
+    preprocessing and encoders). Diagnostics only: never saved as a candidate."""
+    from drive_failure.modeling.models import make_candidate
+
+    candidate, params, mcfg, columns, enc = model_spec
+    m = make_candidate(candidate, params, mcfg, columns, enc)
+    return m.fit(X.iloc[idx], y[idx])
+
+
+def high_value_effects(ctx: Ctx, curves: dict[str, Any]) -> dict[str, float]:
+    """Net family effect at high values: the steady-scenario effect at the p99 of val
+    alerts (end of the effect curve), relative to the healthy reference."""
+    out = {}
+    for attr in (5, 187, 188, 197, 198):
+        top = np.array([curves[f"smart_{attr}"]["x"][-1]])
+        out[f"smart_{attr}"] = float(family_effect(ctx, f"smart_{attr}",
+                                                   smart_scenario(attr, top, "steady"))[0])
+    age = curves["age"]["x"][-1]
+    out["age"] = float(family_effect(ctx, "age", {
+        "age_years": np.array([age]), "power_on_hours": np.array([age * 8760]),
+        "is_missing_smart_9": np.zeros(1), "flag_poh_invalid": np.zeros(1)})[0])
+    out["any_critical"] = float(family_effect(ctx, "any_critical", {
+        "any_critical_gt0": np.ones(1), "n_critical_gt0": np.array([2.0])})[0])
+    return out
+
+
+def run_stability(con, ctx: Ctx) -> dict[str, Any]:
+    from dataclasses import replace
+
+    from joblib import Parallel, delayed
+
+    t0 = time.perf_counter()
+    st = ctx.mcfg["explain"]["stability"]
+    g = json.loads((ctx.out / "global.json").read_text())
+    S = val_sample(con, ctx)
+    sample, _ = data.load_training_sample(ctx.mcfg)
+    hold = sample["drive_bucket"].to_numpy() < int(ctx.mcfg["sample"]["es_holdout_pct"])
+    sample = sample[~hold].reset_index(drop=True)
+    cols = list(ctx.model.columns)
+    X = ctx.enc.transform(sample, cols, ctx.mcfg, oof=True)
+    y = sample["label_fail_30d"].to_numpy(dtype=np.int8)
+    groups = sample.groupby("serial_number").indices
+    serials = np.array(sorted(groups))
+    rng = np.random.default_rng(int(st["seed"]))
+    draws = [rng.choice(len(serials), size=len(serials), replace=True)
+             for _ in range(int(st["resamples"]))]
+    idx = [np.concatenate([groups[serials[d]] for d in draw]) for draw in draws]
+    spec = (ctx.sel["candidate"], ctx.sel["params"], ctx.mcfg, cols, ctx.enc)
+    typer.echo(f"stability: {len(idx)} refits on {len(serials):,} drives, "
+               f"n_jobs={st['n_jobs']}")
+    refits = Parallel(n_jobs=int(st["n_jobs"]), verbose=0)(
+        delayed(_refit)(spec, X, y, i) for i in idx)
+    del X
+
+    def profile(model) -> tuple[dict[str, float], dict[str, float]]:
+        expl = ex.LinearExplainer.from_model(model, ctx.mcfg)
+        Z = ex.LinearExplainer.transform(model, ctx.enc.transform(S, cols, ctx.mcfg))
+        expl.z_ref = Z[(S["label_status"] == "negative").to_numpy()].mean(axis=0)
+        C = expl.contributions(Z)
+        sub = replace(ctx, model=model, expl=expl)
+        return (dict(zip(expl.family_keys, np.abs(C).mean(axis=0).tolist(), strict=True)),
+                high_value_effects(sub, g["effect_curves"]))
+
+    point_abs, point_high = profile(ctx.model)
+    boot = [profile(m) for m in refits]
+    fams = ctx.fam
+    out = {"resamples": len(refits), "drives": len(serials), "sample_rows": len(S),
+           "families": {}}
+    point_rank = rank_of(point_abs)
+    boot_ranks = [rank_of(a) for a, _ in boot]
+    for f in fams:
+        vals = np.array([a[f] for a, _ in boot])
+        rks = np.array([r[f] for r in boot_ranks])
+        entry = {"mean_abs_contribution": point_abs[f],
+                 "mean_abs_ci": [float(np.quantile(vals, 0.025)),
+                                 float(np.quantile(vals, 0.975))],
+                 "rank": point_rank[f],
+                 "rank_ci": [int(np.quantile(rks, 0.025)), int(np.quantile(rks, 0.975))]}
+        if f in point_high:
+            hv = np.array([h[f] for _, h in boot])
+            sign = np.sign(point_high[f])
+            entry.update(high_value_effect=point_high[f],
+                         high_value_ci=[float(np.quantile(hv, 0.025)),
+                                        float(np.quantile(hv, 0.975))],
+                         sign_flip_share=float(np.mean(np.sign(hv) != sign)))
+        span = entry["rank_ci"][1] - entry["rank_ci"][0]
+        entry["unstable"] = bool(span > int(st["unstable_rank_span"])
+                                 or entry.get("sign_flip_share", 0.0)
+                                 > float(st["unstable_sign_flip_share"]))
+        out["families"][f] = entry
+    out["seconds"] = round(time.perf_counter() - t0, 1)
+    ex.write_json(out, ctx.out / "stability.json")
+    return out
+
+
+# ========================================================== second opinion (D29)
+def run_agreement(con, ctx: Ctx) -> dict[str, Any]:
+    """LightGBM (A) TreeSHAP (booster.predict(pred_contrib=True)) vs the LR, by family."""
+    from drive_failure.modeling.evaluate import best_run
+
+    t0 = time.perf_counter()
+    S = val_sample(con, ctx)
+    m = best_run(ctx.mcfg, "lgbm_a")
+    run_dir = data.model_paths(ctx.mcfg)["models"] / m["run_id"]
+    lgbm = joblib.load(run_dir / "model.joblib")
+    enc = joblib.load(run_dir / "encoders.joblib")
+    XA = enc.transform(S, m["columns"], ctx.mcfg, oof=False)
+    booster = lgbm.booster
+    contrib = booster.predict(XA, pred_contrib=True, num_iteration=booster.best_iteration)
+    raw = booster.predict(XA, raw_score=True, num_iteration=booster.best_iteration)
+    sum_err = float(np.abs(contrib.sum(axis=1) - raw).max())
+    fam_of = ex.column_family(ctx.mcfg, secondary=True)
+    keys = list(ex.families(ctx.mcfg, secondary=True))
+    M = np.zeros((len(m["columns"]), len(keys)))
+    for j, c in enumerate(m["columns"]):
+        M[j, keys.index(fam_of[c])] = 1.0
+    G = contrib[:, :-1] @ M
+    group_err = float(np.abs(G.sum(axis=1) + contrib[:, -1] - raw).max())
+    alerts = S["is_alert_row"].to_numpy()
+
+    # the LR on the same rows, against its healthy reference
+    Z = ex.LinearExplainer.transform(ctx.model, ctx.enc.transform(S, list(ctx.model.columns),
+                                                                  ctx.mcfg))
+    C = ctx.expl.contributions(Z)
+    lr_all = dict(zip(ctx.fam, np.abs(C).mean(axis=0).tolist(), strict=True))
+    lr_alert = dict(zip(ctx.fam, np.abs(C[alerts]).mean(axis=0).tolist(), strict=True))
+    gb_all = dict(zip(keys, np.abs(G).mean(axis=0).tolist(), strict=True))
+    gb_alert = dict(zip(keys, np.abs(G[alerts]).mean(axis=0).tolist(), strict=True))
+    common = ctx.fam
+    r_lr, r_gb = rank_of(lr_all), rank_of({k: gb_all[k] for k in common})
+    r_lr_a, r_gb_a = rank_of(lr_alert), rank_of({k: gb_alert[k] for k in common})
+    disagree = sorted(common, key=lambda f: -abs(r_lr[f] - r_gb[f]))
+    out = {
+        "lgbm_run": m["run_id"], "rows": len(S), "alert_rows": int(alerts.sum()),
+        "pred_contrib_sum_max_error": sum_err, "grouped_sum_max_error": group_err,
+        "lr_mean_abs": lr_all, "lgbm_mean_abs": gb_all,
+        "lr_mean_abs_alerts": lr_alert, "lgbm_mean_abs_alerts": gb_alert,
+        "rank_lr": r_lr, "rank_lgbm": r_gb, "spearman_all_rows": spearman(r_lr, r_gb),
+        "rank_lr_alerts": r_lr_a, "rank_lgbm_alerts": r_gb_a,
+        "spearman_alert_rows": spearman(r_lr_a, r_gb_a),
+        "disagreements": [{"family": f, "rank_lr": r_lr[f], "rank_lgbm": r_gb[f]}
+                          for f in disagree if abs(r_lr[f] - r_gb[f]) >= 2],
+        "secondary_rank_overall": rank_of(gb_all),
+        "seconds": round(time.perf_counter() - t0, 1),
+    }
+    ex.write_json(out, ctx.out / "agreement.json")
+    return out
+
+
 # ====================================================================== entry
 def run_explain(cfg, mcfg, lin: ModelLineage, part: str, force: bool) -> None:
     with ex.frozen_files(frozen_paths(mcfg)):
@@ -757,6 +941,14 @@ def run_explain(cfg, mcfg, lin: ModelLineage, part: str, force: bool) -> None:
             g = run_global(con, ctx)
             lin.data["modeling"]["explain"]["global"] = {"ranks": g["ranks"],
                                                          "check": g["check"]}
+        if part in ("stability", "all"):
+            st = run_stability(con, ctx)
+            ag = run_agreement(con, ctx)
+            lin.data["modeling"]["explain"]["stability"] = {
+                f: {k: v[k] for k in ("rank", "rank_ci", "unstable")}
+                for f, v in st["families"].items()}
+            lin.data["modeling"]["explain"]["agreement"] = {
+                k: ag[k] for k in ("spearman_all_rows", "spearman_alert_rows")}
         if part in ("local", "all"):
             loc = run_local(con, ctx)
             lin.data["modeling"]["explain"]["local"] = {
