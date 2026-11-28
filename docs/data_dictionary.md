@@ -333,3 +333,54 @@ or censored_period_end).
 | val | val cost, savings and CIs, TP / early / FP / FN, recall, precision |
 | modeling_config_sha256 | hash of `config/modeling.yaml`; `dfp model test` refuses a mismatch |
 | git_commit, git_dirty, source_snapshot_id, cost_table, selected_at, frozen | lineage |
+
+---
+
+## Explainability (D27-D40)
+
+### `models/<run_id>/explain/` (local, git-ignored)
+
+| file | content |
+|---|---|
+| `families.json` | the 9 Model B families and 14 secondary ones: label, unit, kind, headline column, members, and the transformed model columns of each family; the plain-English label of every column |
+| `reference.json` | the healthy reference (D28): `z_ref` per transformed column, `logit_ref`, `final_score_ref`, row and drive counts, `raw_median` / `raw_mean` / `missing_share` per Gold column |
+| `logit_threshold.json` | t* and its derivation: τ, β, isotonic knot index and values, p_prior*, p_sampled*, `final_score_at_t_star`, the dense-grid check |
+| `global.json` | consistency checks; view (a) mean \|contribution\| on all rows / alerts; permutation Δcost and ΔPR-AUC per family and repeat; effect curves (grid, steady / jump logits, monotonicity, rug); reported-zero shifts; manufacturer profile; 187/188 counterfactual on val and 2025; ranks |
+| `local.json` | 2025 alert and miss counts, counterfactual families, margins, the four worked cases (card text + contributions) |
+| `stability.json` | per family: mean \|contribution\| and its 95% CI, rank and rank CI, effect at high values and CI, sign-flip share, unstable flag |
+| `agreement.json` | LR vs LightGBM (A) family importance and ranks on all rows and alerts, Spearman ρ, disagreements, pred_contrib sum errors |
+
+### `data/explanations/<run_id>/test_alerts.parquet` - one row per 2025 alert (3,278)
+
+| column | type | meaning |
+|---|---|---|
+| serial_number | VARCHAR | drive |
+| date | TIMESTAMP | alert day (first day with score ≥ τ) |
+| outcome | VARCHAR | tp, early, fp, too_late or neutral (D14, D23, D40) |
+| days_to_failure | DOUBLE | first failure date − alert date; NULL if the drive never fails in the data |
+| model_clean, manufacturer | VARCHAR | drive model and maker |
+| age_years | FLOAT | age on the alert day |
+| score | DOUBLE | final risk score (isotonic(prior(σ(logit)))) |
+| logit | DOUBLE | raw model logit |
+| t_star | DOUBLE | logit threshold (3.5038) |
+| margin | DOUBLE | logit − t* (log-odds above the alert line) |
+| c_smart_5 … c_capacity | DOUBLE | contribution of each of the 9 families vs the healthy reference (log-odds); logit = logit_ref + their sum |
+| top_families | VARCHAR (JSON) | the 5 largest contributions as `[plain-English text, log-odds]` |
+| counterfactuals | VARCHAR (JSON) | per actionable family: `{fraction, headline, value}` or null if that family alone cannot flip the alert (D32) |
+| cf_best | VARCHAR | the actionable family needing the smallest change; NULL if none can flip it alone |
+| cf_text | VARCHAR | the "would not have been flagged if …" sentence |
+| not_available | VARCHAR | SMART attributes the drive does not report |
+| card | VARCHAR | the rendered explanation card (dashboard text) |
+
+### `data/explanations/<run_id>/test_missed.parquet` - one row per missed 2025 failure (2,649)
+
+Same columns, for the drive's **last eligible day** before failing; `outcome` = fn,
+`margin` < 0 (log-odds below the alert line), and `counterfactuals` / `cf_best` /
+`cf_text` are empty. 13 more missed failures had no eligible day in 2025.
+
+### Caches in `data/explanations/<run_id>/`
+
+| path | content |
+|---|---|
+| `val_contrib/month=YYYY-MM/part-0.parquet` | every eligible val row: keys, label_status, days_to_failure, maker, model, is_missing_smart_187/188, logit, the 9 family contributions (FLOAT) and `c_missing_flags` (the part coming from missing-value flags) |
+| `val_sample.parquet` | the fixed val sample of D37 (all Gold columns + `is_alert_row`) |

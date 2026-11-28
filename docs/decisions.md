@@ -242,3 +242,141 @@ Configuration: `config/modeling.yaml`. Code: `src/drive_failure/modeling/`, `sql
   swap) and well above the 6.6 GB of the val rehearsal. It fit, but the margin on a 16 GB
   laptop is thin; the remaining peak is on the Python side, not DuckDB. Close other heavy
   applications before `dfp model test`, or lower `modeling_memory_limit` further.
+
+---
+
+# WP3 explainability (`dfp model explain`)
+
+Configuration: the `explain:` section of `config/modeling.yaml`. Code:
+`src/drive_failure/modeling/explain.py`, `explain_parts.py`, `sql/model/37-38`. Report:
+`docs/explainability.md`, `docs/model_card.md`.
+
+## D27 - Feature families, one source of truth
+
+- **What:** every Model B column belongs to exactly one of 9 families (reallocated
+  sectors 5, reported uncorrectable 187, command timeouts 188, pending sectors 197,
+  offline uncorrectable 198, any critical warning, age, drive model & maker, capacity),
+  each with a plain-English label. Model A adds one family per secondary SMART attribute.
+  A test checks that the families partition both feature sets, that no family holds a
+  forbidden column, and that every column has a label.
+- **Why:** one SMART attribute enters the model as up to 9 collinear columns (raw, log1p,
+  deltas, max, increase count, days since first above 0, missing flag); their individual
+  coefficients have opposite signs (e.g. `smart_197_raw` −0.77, `smart_197_max_7d`
+  +0.66). Only the family total is meaningful.
+
+## D28 - Reference point: a typical healthy drive
+
+- **What:** contributions are measured against the mean transformed feature vector of
+  896,264 val negative rows (md5 hash sample, rate 0.05, salt "42"). For the logistic
+  regression, contribution_j = w_j (z_j − z_ref,j) and logit = logit_ref + Σ contributions,
+  exactly. logit_ref = −3.72.
+- **Why:** this equals linear SHAP under feature independence (Lundberg & Lee, 2017).
+  Collinearity makes the split within a family arbitrary, which is why everything is
+  reported by family (D27).
+
+## D29 - Second opinion: LightGBM (A) TreeSHAP
+
+- **What:** `booster.predict(..., pred_contrib=True)` (no `shap` package), grouped by the
+  same families plus the 14 secondary ones; family ranks compared with Spearman ρ.
+- **Result:** ρ = 0.97 on val alerts, 0.38 on all rows. TreeSHAP is relative to
+  LightGBM's own average prediction, so only ranks are compared.
+
+## D30 - Business importance, not only statistical importance
+
+- **What:** three views: mean |family contribution| (all val rows and alerts); grouped
+  permutation importance in replay cost (shuffle a family across drives within each
+  month of val, replay at the frozen t*, 3 repeats, seed 42); grouped permutation in
+  PR-AUC.
+- **Choice:** the full val is used, no sampling. The model is linear, so shuffling a
+  family's columns jointly is the same as shuffling its per-row contribution, and the
+  replay at a fixed t* is vectorized (first row with logit ≥ t* per drive).
+
+## D31 - Stability by drive-level bootstrap
+
+- **What:** 30 refits of the selected logistic regression (same features, C, preprocessing
+  and encoders) on drive-level bootstrap resamples of the training sample, 3 in
+  parallel. 95% intervals for each family's mean |contribution|, rank and effect at high
+  values. Unstable = rank interval wider than 3 places, or sign flips in more than 10% of
+  refits.
+- **Note:** the refits are diagnostics only; they are never saved or selectable.
+- **Result:** 188 (27% sign flips) and 198 (50%) are unstable; the other seven families are
+  stable.
+
+## D32 - Counterfactuals for challenge
+
+- **What:** for each alert and each actionable family (the five SMART families and the
+  any-critical warning, never drive model or maker), the smallest fraction λ of the
+  family's distance to the healthy reference that brings the logit below t*. Moving the
+  family's transformed columns z → z − λ(z − z_ref) lowers the logit by exactly λ·c, so
+  this is exact. The card translates it into the family's headline column in raw units
+  ("would not have been flagged if pending sectors had stayed ≤ 3"). For missed failures
+  the card gives the margin below t* and the attributes the drive does not report.
+- **Result:** 97% of 2025 alerts have a single-family counterfactual.
+
+## D33 - Sanity and blind-spot checks
+
+- **What:** a pass/fail table in `docs/explainability.md`: t* reproduces the frozen val and
+  2025 alerts; exact decomposition; monotone SMART effect curves; missing flags as a maker
+  proxy; cold start; leakage; stability; agreement.
+- **Result:** the effect curves of 198 (−1.21 at the first sector) and 188 (−0.52 at very
+  high steady values) are not monotone; see D38.
+
+## D34 - Hypothesis verdicts
+
+- **H2** (SMART 5, 187, 188, 197, 198 among the strongest predictors): **partly
+  supported**. By cost impact 197, 5 and 187 rank 2-4, behind the any-critical warning
+  built from them; 198 ranks 5 and 188 ranks 7, both unstable.
+- **H3** (age and drive model among the most significant): **not supported**. Age ranks
+  8 of 9 by cost; drive model shifts every drive's baseline but ranks 6 by cost.
+
+## D35 - Explaining 2025 is allowed; it changes nothing
+
+- **What:** the per-alert explanations, the missed-failure margins and the 187/188
+  counterfactual use the 2025 test data.
+- **Why:** the model, τ, calibration and selection were frozen and test was evaluated
+  before this analysis (D17). Every explain run checks by hash that
+  `models/selection.json`, `models/test_runs.json` and `models/test_results.json` are
+  unchanged. Anything that tunes an explanation setting uses val.
+
+## D36 - The explain settings live outside the frozen configuration
+
+- **What:** `config/modeling.yaml` gained an `explain:` section, which changes the file's
+  SHA-256 recorded in `selection.json`. `dfp model explain` reads the config at the
+  selection's git commit and refuses to run unless every section except `explain:` is
+  identical.
+- **Cost:** `dfp model test` would now refuse to run without `--force` (the hash differs);
+  test is already done, so this only protects against a second look.
+
+## D37 - A fixed val sample for TreeSHAP and the stability refits
+
+- **What:** an md5 hash sample of val eligible rows (rate 0.06, salt "42") plus every val
+  alert row: 1,079,088 rows. Each stability refit measures contributions against its own
+  healthy reference on this sample.
+- **Why:** TreeSHAP on all 18M val rows needs ~10 GB, and 30 refits × 18M rows would take
+  hours. The permutation importance (D30) still uses all of val.
+
+## D38 - Known artifact: "never above 0" is imputed as a median
+
+- **What:** `days_since_first_nonzero` is NULL when a counter was never above 0; median
+  imputation (D22) fills it with about 85 days, and the raw/log1p/increase columns of one
+  attribute partly cancel. Result: the first offline uncorrectable sector (198) lowers the
+  logit by up to 1.21, and very high steady 188 values lower it by 0.52.
+- **Decision:** the frozen model is not changed. The model card tells the manager to
+  check drives with new 198 sectors and not to reject flags because of 188. For a future
+  model: encode "never above 0" explicitly (e.g. a flag plus 0 days), and constrain or
+  drop the collinear transforms in the logistic regression.
+
+## D39 - Effect-curve scenarios
+
+- **What:** each SMART family is varied coherently in two scenarios: *steady* (the counter
+  has been at level v for 30+ days: no deltas) and *jump* (it rose from 0 to v today).
+  The grid runs from the healthy reference (0) to the p99 of the val alerts. Age has no
+  healthy zero, so its curve spans the p1-p99 of alerted drives (0.25-8.3 years).
+
+## D40 - Alert set and threshold details
+
+- **What:** `test_alerts.parquet` includes the 10 neutral alerts (D23) with outcome
+  `neutral`, so it holds every 2025 flag (TP + early + FP + too late + neutral = 3,278).
+  t* = 3.5038 is derived from the isotonic map, which sklearn interpolates linearly between
+  knots; τ sits exactly on knot 116, and a 400,001-point grid confirms
+  final score ≥ τ ⇔ logit ≥ t*.

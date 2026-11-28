@@ -9,7 +9,9 @@ UPM - Data Processes - Group 12. This repository covers:
 - the **data pipeline**: a reproducible DuckDB Bronze → Silver → Gold build of the
   training, validation and test data;
 - the **WP3 modelling**: candidate models compared on a cost-aware, drive-level replay
-  (Task 3) and a single evaluation of the selected model on 2025 (Task 4).
+  (Task 3) and a single evaluation of the selected model on 2025 (Task 4);
+- the **WP3 explainability**: what drives each flag, an explanation card per alert, the
+  model's blind spots, and a one-page [model card](docs/model_card.md).
 
 ## Architecture
 
@@ -46,8 +48,9 @@ flowchart LR
         M4["val replay<br/>cost · τ · bootstrap CIs"]
         M5[/"models/selection.json<br/>frozen"/]
         M6["test 2025<br/>run once"]
+        M7["explain<br/>families · cards · stability"]
     end
-    G1 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6
+    G1 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7
     COST --> M4
 ```
 
@@ -114,9 +117,16 @@ uv run dfp model train --all          # all candidates and grid points, val only
 uv run dfp model compare              # val table, bootstrap CIs by drive (~20 s)
 uv run dfp model select               # D16 rule -> models/selection.json (seconds)
 uv run dfp model test                 # once only; a second run needs --force (~30 min)
-uv run dfp model report               # figures + docs/model_selection.md, test_evaluation.md
+uv run dfp model explain --part all   # explainability, frozen model (~70 min; see below)
+uv run dfp model report               # figures + model_selection.md, test_evaluation.md,
+                                      #   explainability.md
 uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db   # browse the runs
 ```
+
+`dfp model explain` parts can run alone and cache their results: `--part global` (~9 min,
+all of val), `--part local` (~21 min, every 2025 alert and miss), `--part stability`
+(~39 min: 30 bootstrap refits + LightGBM TreeSHAP; needs `global` first). `--force`
+recomputes. About 0.3 GB of extra disk in `data/explanations/`.
 
 Other commands: `dfp silver …` and `dfp gold …` run one layer each. `--force` rebuilds
 months that are already built. `dfp check-source` re-pins to the newest snapshot; commit the
@@ -144,6 +154,8 @@ data/modeling/                     training sample, encoder stats, window facts
 data/predictions/<run_id>/{val,test}/year=YYYY/month=MM/part-0.parquet
 models/<run_id>/                   model, encoders, calibrator, meta, per-drive outcomes
 models/{comparison,selection,test_results}.json
+models/<run_id>/explain/           families, reference, t*, global, local, stability, agreement
+data/explanations/<run_id>/        test_alerts.parquet, test_missed.parquet, val caches
 mlruns/                            MLflow (SQLite + artifacts)
 runs/<timestamp>.json              lineage
 ```
@@ -182,6 +194,32 @@ failure. CIs: 1,000 bootstrap resamples by drive.
   Recall is weak for drives that do not report SMART 187/188 (Toshiba, WDC, HGST).
 - WP1 quoted $7.45M (4,137 failures in an older data release); this snapshot has 4,306
   failures in 2025 (D5).
+
+## Explainability
+
+What makes the selected model flag a drive, and when to override it
+([`docs/explainability.md`](docs/explainability.md), [`docs/model_card.md`](docs/model_card.md)).
+
+- **Top drivers are the drive's own error counters:** any critical SMART counter above 0,
+  pending sectors (197), reallocated sectors (5) and reported uncorrectable errors (187).
+  Shuffling one of them raises the val cost by $40k–$93k; age, capacity or drive model
+  by $5k–$14k. Every flag decomposes exactly into these groups, and its card names the one
+  change that would have avoided it.
+- **H2 partly supported** (197, 5 and 187 rank 2–4 by cost; 198 and 188 are weak and
+  unstable). **H3 not supported** (age ranks 8 of 9; drive model shifts the baseline but
+  ranks 6).
+- **Blind spot:** Toshiba, WDC and HGST drives do not report SMART 187/188, so the model
+  sees only 3 of its 5 critical signals for them. It caught 7–13% of their 2025 failures
+  (Seagate 35%), and 77% of missed failures are such drives. Their missing-value flags
+  act as a maker proxy (+0.66 log-odds vs Seagate) but are not the cause.
+- **Stability:** across 30 bootstrap refits 7 of 9 families keep their rank and sign;
+  command timeouts (188) and offline uncorrectable sectors (198) flip sign in 27% and 50%
+  of refits, and the first 198 sector even *lowers* the score (an imputation artifact,
+  D38).
+- **Second opinion:** LightGBM (A), with 14 more SMART counters, ranks the drivers of the
+  alerts almost identically (Spearman ρ = 0.97); the extra counters add little.
+
+![Global family importance](docs/figures/explain_global_importance.png)
 
 ## Data licence and citation
 
