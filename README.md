@@ -15,30 +15,31 @@ UPM - Data Processes - Group 12. This repository covers:
 
 ```mermaid
 flowchart LR
-    subgraph Backblaze B2 - public Iceberg table
+    subgraph SRC["Backblaze B2 · public Iceberg table"]
         ICE[("drivestats<br/>Apache Iceberg<br/>pinned snapshot")]
     end
-    subgraph Bronze - remote view, no copy
-        BV["bronze.drivestats<br/>~30 columns read by name<br/>date filter → partition pruning"]
+    subgraph BRONZE["Bronze · remote view, no copy"]
+        BV["bronze.drivestats<br/>about 30 columns read by name<br/>date filter → partition pruning"]
     end
-    subgraph Silver - local Parquet, year=/month=
+    subgraph SILVER["Silver · local Parquet, year=/month="]
         S1["daily_telemetry<br/>safe casts · model names<br/>flags · dedup"]
         S2["failure_events<br/>first failure per drive"]
         S3["drive_registry<br/>LABEL-ONLY"]
         S4["smart_first_nonzero"]
     end
-    subgraph Gold - local Parquet, year=/month=
+    subgraph GOLD["Gold · local Parquet, year=/month="]
         G1["daily<br/>features · labels · split"]
         G2["drive · failure_event"]
         G3["summary · KPI baseline"]
     end
     ICE --> BV -->|"month by month<br/>quality gate"| S1
     S1 --> S2 & S3 & S4
-    S1 & S2 & S3 & S4 -->|"month by month<br/>quality gate"| G1
+    S1 -->|"month by month<br/>quality gate"| G1
+    S2 & S3 & S4 --> G1
     S2 & S3 --> G2
     G1 --> G3
     COST[/"config/costs/<br/>cost_table_*.csv"/] --> G3
-    subgraph Modeling - WP3
+    subgraph MODEL["Modeling · WP3"]
         M1["training sample<br/>all positives + 2% hashed negatives"]
         M2["candidates<br/>logreg · RF · LightGBM"]
         M3["calibration<br/>prior correction · isotonic"]
