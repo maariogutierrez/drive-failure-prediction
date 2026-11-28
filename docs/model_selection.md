@@ -176,7 +176,7 @@ the caught failures are flagged less than 7 days ahead. The ranking does not cha
 
 D16 checks (simpler models first):
 
-- logreg_b: CI [941685.0, 1087807.5] vs lgbm_a [913732.5000000001, 1056907.5] -> overlap
+- Logistic regression (B): CI [$941,685, $1,087,808] vs LightGBM (A) [$913,733, $1,056,908] → overlap
 <!-- END auto:selection -->
 
 **Why the simpler model is a defensible choice here, and what it costs.** The rule was

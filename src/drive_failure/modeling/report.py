@@ -250,3 +250,226 @@ def fig_test_recall_quarter(quarters: dict[str, dict[str, Any]], out: Path) -> P
     ax.set_title("Test recall per quarter", loc="left")
     ax.legend(loc="upper left")
     return save(fig, out)
+
+
+# ============================================================ explainability
+# One colour per feature family (validated slots + neutral grey for the 9th).
+FAMILY_COLORS = {"smart_197": "#257de0", "smart_5": "#f47230", "smart_187": "#00b894",
+                 "any_critical": "#f2a600", "smart_188": "#ee7fac", "smart_198": "#008a17",
+                 "drive_model": "#6a4ce2", "age": "#ec4647", "capacity": "#999999"}
+FAMILY_SHORT = {"smart_5": "Reallocated (5)", "smart_187": "Uncorrectable (187)",
+                "smart_188": "Cmd timeouts (188)", "smart_197": "Pending (197)",
+                "smart_198": "Offline uncorr. (198)", "any_critical": "Any critical warning",
+                "age": "Age", "drive_model": "Drive model & maker", "capacity": "Capacity"}
+
+
+def fig_explain_importance(g: dict, st: dict, out: Path) -> Path:
+    """Three views of global family importance (D30) with D31 intervals."""
+    style()
+    fams = sorted(g["permutation"], key=lambda f: g["ranks"]["permutation_cost"][f])
+    y = np.arange(len(fams))
+    fig, axes = plt.subplots(1, 3, figsize=(11, 4.2), sharey=True)
+    colors = [FAMILY_COLORS[f] for f in fams]
+
+    a = np.array([g["view_a"]["alert_rows"][f] for f in fams])
+    allr = np.array([st["families"][f]["mean_abs_contribution"] for f in fams])
+    lo = allr - np.array([st["families"][f]["mean_abs_ci"][0] for f in fams])
+    hi = np.array([st["families"][f]["mean_abs_ci"][1] for f in fams]) - allr
+    axes[0].barh(y, a, height=0.6, color=colors, edgecolor="white", linewidth=2,
+                 label="on the 795 val alerts")
+    axes[0].errorbar(allr, y, xerr=[lo, hi], fmt="D", color=TEXT, ms=5, elinewidth=1.2,
+                     capsize=3, label="all val rows (95% bootstrap CI, D31)")
+    axes[0].set_title("(a) mean |contribution|, log-odds", loc="left")
+    axes[0].legend(loc="lower right", fontsize=8)
+
+    dc = np.array([g["permutation"][f]["delta_cost_mean"] for f in fams]) / 1000
+    dmin = dc - np.array([min(g["permutation"][f]["delta_cost"]) for f in fams]) / 1000
+    dmax = np.array([max(g["permutation"][f]["delta_cost"]) for f in fams]) / 1000 - dc
+    axes[1].barh(y, dc, height=0.6, color=colors, edgecolor="white", linewidth=2)
+    axes[1].errorbar(dc, y, xerr=[dmin, dmax], fmt="none", ecolor=TEXT, elinewidth=1.2,
+                     capsize=3)
+    axes[1].set_title("(b) Δ val cost if shuffled, US$ k", loc="left")
+
+    dp = np.array([g["permutation"][f]["delta_pr_auc_mean"] for f in fams])
+    axes[2].barh(y, dp, height=0.6, color=colors, edgecolor="white", linewidth=2)
+    axes[2].set_title("(c) Δ PR-AUC if shuffled", loc="left")
+    axes[0].set_yticks(y, [FAMILY_SHORT[f] for f in fams])
+    axes[0].invert_yaxis()
+    for ax in axes:
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", visible=False)
+    axes[1].set_xlabel("range over 3 seeded shuffles")
+    fig.suptitle("Global drivers of the selected model (families sorted by cost impact)",
+                 x=0.01, y=0.99, ha="left", va="top", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return save(fig, out)
+
+
+def fig_effect_curves(g: dict, t_star: float, logit_ref: float, out: Path) -> Path:
+    """Effect of each SMART family and of age with all else at the healthy reference."""
+    style()
+    fams = ["smart_5", "smart_187", "smart_188", "smart_197", "smart_198", "age"]
+    fig, axes = plt.subplots(2, 3, figsize=(11, 6.2), sharey=True)
+    for ax, fam in zip(axes.ravel(), fams, strict=True):
+        c = g["effect_curves"][fam]
+        x = np.asarray(c["x"], dtype=float)
+        col = FAMILY_COLORS[fam]
+        ax.plot(x, c["steady"]["logit"], "-", color=col, label="steady (at level for 30+ d)")
+        if "jump" in c:
+            ax.plot(x, c["jump"]["logit"], "--", color=col, label="jump (rose from 0 today)")
+        rug = np.asarray(c["rug"], dtype=float)
+        ax.plot(rug, np.full(len(rug), -5.6), "|", color=MUTED, ms=8, alpha=0.4)
+        ax.axhline(t_star, color=TEXT, lw=1.2, ls=":")
+        ax.axhline(logit_ref, color=MUTED, lw=1.0)
+        if fam != "age":
+            ax.set_xscale("symlog", linthresh=1)
+            top = max(float(x.max()), 10.0)
+            decades = int(np.ceil(np.log10(top)))
+            step = max(1, int(np.ceil(decades / 4)))
+            ax.set_xticks([0] + [10.0 ** d for d in range(0, decades + 1, step)])
+            ax.set_xlim(-0.3, top * 1.5)
+            ax.set_xlabel("raw count (log scale, 0 included)")
+        else:
+            ax.set_xlabel("age (years)")
+        drop = max(c[k]["largest_drop"] for k in ("steady", "jump") if k in c)
+        ok = all(c[k]["monotone"] for k in ("steady", "jump") if k in c)
+        tag = "" if fam == "age" else ("  ✓ monotone" if ok else f"  ✗ drop {drop:.2f}")
+        ax.set_title(f"{FAMILY_SHORT[fam]}{tag}", loc="left", fontsize=10)
+        ax.set_ylim(-6, max(t_star + 0.8, 2))
+    axes[0, 0].set_ylabel("logit (all else = healthy reference)")
+    axes[1, 0].set_ylabel("logit (all else = healthy reference)")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    axes[1, 1].legend(handles, labels, loc="upper left", fontsize=8)
+    axes[0, 0].text(0.02, t_star, " alert line t*", va="bottom", fontsize=8, color=TEXT,
+                    transform=axes[0, 0].get_yaxis_transform())
+    axes[0, 0].text(0.02, logit_ref, " healthy reference", va="bottom", fontsize=8,
+                    color=MUTED, transform=axes[0, 0].get_yaxis_transform())
+    fig.suptitle("Effect curves: one family varied, everything else at a typical healthy "
+                 "drive (ticks: values at val alerts)", x=0.01, y=0.99, ha="left", va="top",
+                 fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return save(fig, out)
+
+
+def fig_manufacturer_profile(g: dict, out: Path) -> Path:
+    """Mean family contributions by manufacturer (val), with the missing-flag part."""
+    style()
+    prof = {m: v for m, v in g["manufacturer_profile_val"].items() if m != "Other"}
+    makers = sorted(prof, key=lambda m: -prof[m]["rows"])
+    fams = list(FAMILY_COLORS)
+    fig, ax = plt.subplots(figsize=(8.4, 3.8))
+    y = np.arange(len(makers))
+    pos, neg = np.zeros(len(makers)), np.zeros(len(makers))
+    for f in fams:
+        vals = np.array([prof[m]["mean_contribution"][f] for m in makers])
+        left = np.where(vals >= 0, pos, neg)
+        ax.barh(y, vals, left=left, height=0.55, color=FAMILY_COLORS[f], edgecolor="white",
+                linewidth=1.5, label=FAMILY_SHORT[f])
+        pos += np.where(vals >= 0, vals, 0)
+        neg += np.where(vals < 0, vals, 0)
+    miss = np.array([prof[m]["mean_missing_flags"] for m in makers])
+    ax.plot(miss, y, "o", ms=9, color="white", markeredgecolor=TEXT, markeredgewidth=2,
+            label="of which: missing-value flags", zorder=5)
+    ax.axvline(0, color=TEXT, lw=1)
+    labels = [f"{m}\nrecall {prof[m]['val_recall'] * 100:.0f}% (val)" for m in makers]
+    ax.set_yticks(y, labels)
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel("mean contribution vs the healthy reference (log-odds), val rows")
+    ax.set_title("Where each maker's risk comes from", loc="left")
+    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    return save(fig, out)
+
+
+def fig_agreement(ag: dict, out: Path) -> Path:
+    """Slopegraphs of family ranks: LR vs LightGBM (A), on alerts and on all rows."""
+    style()
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.4), sharey=True)
+    for ax, (k_lr, k_gb, rho, title) in zip(axes, [
+            ("rank_lr_alerts", "rank_lgbm_alerts", ag["spearman_alert_rows"], "val alerts"),
+            ("rank_lr", "rank_lgbm", ag["spearman_all_rows"], "all val rows (sample)")],
+            strict=True):
+        for f, r1 in ag[k_lr].items():
+            r2 = ag[k_gb][f]
+            ax.plot([0, 1], [r1, r2], "-o", color=FAMILY_COLORS[f], ms=7,
+                    markeredgecolor="white", markeredgewidth=1.5, lw=2)
+            ax.text(-0.04, r1, FAMILY_SHORT[f], ha="right", va="center", fontsize=8)
+            ax.text(1.04, r2, FAMILY_SHORT[f], ha="left", va="center", fontsize=8)
+        ax.set_xticks([0, 1], ["Logistic regression\n(selected)", "LightGBM (A)\nTreeSHAP"])
+        ax.set_xlim(-0.6, 1.6)
+        ax.set_title(f"{title}: Spearman ρ = {rho:.2f}", loc="left")
+        ax.grid(False)
+        ax.spines["left"].set_visible(False)
+        ax.tick_params(left=False, labelleft=False)
+    axes[0].invert_yaxis()
+    fig.suptitle("Family importance ranks (1 = most important)", x=0.01, y=0.99, ha="left",
+                 va="top", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    return save(fig, out)
+
+
+def fig_waterfalls(cases: dict, logit_ref: float, t_star: float, out: Path) -> Path:
+    """Reference logit -> family contributions -> final logit, vs the alert line t*."""
+    style()
+    order = ["tp", "early", "fp", "fn"]
+    titles = {"tp": "True positive", "early": "Early alert", "fp": "False positive",
+              "fn": "Missed failure (FN)"}
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7.2))
+    for ax, key in zip(axes.ravel(), order, strict=True):
+        c = cases[key]["contributions"]
+        fams = sorted(c, key=lambda f: -abs(c[f]))
+        x0 = logit_ref
+        rows = [("healthy reference", 0, x0, MUTED)]
+        for f in fams:
+            rows.append((FAMILY_SHORT[f], x0, x0 + c[f], FAMILY_COLORS[f]))
+            x0 += c[f]
+        rows.append(("this drive", 0, x0, TEXT))
+        y = np.arange(len(rows))
+        for i, (_, a, b, col) in enumerate(rows):
+            if i in (0, len(rows) - 1):
+                ax.barh(i, b - (-8), left=-8, height=0.6, color=col, alpha=0.35)
+                ax.plot([b], [i], "o", color=col, ms=6)
+            else:
+                ax.barh(i, b - a, left=a, height=0.6, color=col, edgecolor="white",
+                        linewidth=1.5)
+                if abs(b - a) >= 0.05:
+                    ax.text(max(a, b) + 0.12, i, f"{b - a:+.1f}".replace("-", "−"),
+                            va="center", fontsize=7, color=TEXT)
+        ax.axvline(t_star, color=TEXT, lw=1.2, ls=":")
+        ax.text(t_star, -0.9, " t*", fontsize=8, color=TEXT)
+        ax.set_yticks(y, [r[0] for r in rows], fontsize=8)
+        ax.invert_yaxis()
+        ax.set_xlim(-8, max(t_star, x0) + 1.5)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(f"{titles[key]} · drive {cases[key]['serial']}", loc="left", fontsize=10)
+        ax.set_xlabel("logit (log-odds)")
+    fig.suptitle("Worked cases from 2025: how each family moves the logit", x=0.01, y=0.99,
+                 ha="left", va="top", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    return save(fig, out)
+
+
+def fig_stability(st: dict, out: Path) -> Path:
+    """Rank intervals per family over the bootstrap refits (D31)."""
+    style()
+    fams = sorted(st["families"], key=lambda f: st["families"][f]["rank"])
+    fig, ax = plt.subplots(figsize=(6.8, 3.8))
+    for i, f in enumerate(fams):
+        e = st["families"][f]
+        col = FAMILY_COLORS[f]
+        ax.plot(e["rank_ci"], [i, i], "-", color=col, lw=6, alpha=0.5,
+                solid_capstyle="round")
+        ax.plot([e["rank"]], [i], "o", color=col, ms=9, markeredgecolor="white",
+                markeredgewidth=2)
+        if e["unstable"]:
+            flip = e.get("sign_flip_share")
+            note = f"unstable (sign flips {flip:.0%})" if flip else "unstable"
+            ax.text(9.6, i, note, va="center", fontsize=8, color=TEXT)
+    ax.set_yticks(range(len(fams)), [FAMILY_SHORT[f] for f in fams])
+    ax.invert_yaxis()
+    ax.set_xlim(0.5, 12.5)
+    ax.set_xticks(range(1, 10))
+    ax.set_xlabel("rank by mean |contribution| (bar: 95% interval over 30 refits)")
+    ax.set_title("Stability of the family ranking (all val rows)", loc="left")
+    ax.grid(axis="y", visible=False)
+    return save(fig, out)
