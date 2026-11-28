@@ -253,3 +253,102 @@ def _default(o):
         return o.tolist()
     return str(o)
 
+
+# ===================================================== plain-English cards (D32)
+def _num(x) -> float | None:
+    return None if x is None or (isinstance(x, float) and np.isnan(x)) else float(x)
+
+
+def family_text(fam: str, spec: dict[str, Any], row: dict[str, Any],
+                ref: dict[str, Any], afr: float | None, seen_model: bool) -> str:
+    """One plain-English line describing a family's value for this drive."""
+    name = spec["label"].split(" (")[0]
+    if spec.get("kind") == "smart":
+        a = spec["headline"].removesuffix("_raw")
+        raw, d7 = _num(row.get(f"{a}_raw")), _num(row.get(f"{a}_delta_7d"))
+        if raw is None or row.get(f"is_missing_{a}"):
+            return f"{name} not reported by this drive"
+        healthy = ref["raw_median"].get(f"{a}_raw") or 0.0
+        if d7 and d7 > 0:
+            return f"{name} rose from {raw - d7:,.0f} to {raw:,.0f} in 7 days"
+        if raw > 0:
+            return f"{name} {raw:,.0f} (healthy drives: {healthy:,.0f})"
+        return f"{name} 0"
+    if fam == "any_critical":
+        n = int(_num(row.get("n_critical_gt0")) or 0)
+        return f"{n} of 5 critical SMART counters above 0"
+    if fam == "age":
+        age = _num(row.get("age_years"))
+        if age is None:
+            return "Age not reported"
+        typical = ref["raw_median"].get("age_years") or 0.0
+        rel = "older" if age > typical else "younger"
+        return f"Age {age:.1f} years ({rel} than the typical {typical:.1f})"
+    if fam == "drive_model":
+        model = row.get("model_clean")
+        if not seen_model:
+            return f"Drive model {model} (not seen in training: fleet rate used)"
+        return f"Drive model {model} (train failure rate {afr * 100:.1f}%/yr)"
+    if fam == "capacity":
+        cap = _num(row.get("capacity_tb"))
+        return "Capacity unknown" if cap is None else f"Capacity {cap:.0f} TB"
+    return spec["label"]
+
+
+def counterfactual_text(best: str | None, cf: dict[str, Any] | None,
+                        spec: dict[str, Any] | None) -> str:
+    """The card's "would not have been flagged if ..." sentence (D32)."""
+    if best is None:
+        return ("No single SMART signal explains this flag on its own: it comes from "
+                "several families together.")
+    v = int(np.floor(max(cf["value"], 0.0)))
+    if spec.get("kind") == "smart_summary":
+        return (f"Would not have been flagged if no more than {v} critical SMART counter"
+                f"{'' if v == 1 else 's'} had been above 0.")
+    name = spec["label"].split(" (")[0].lower()
+    return f"Would not have been flagged if {name} had stayed ≤ {v:,}."
+
+
+def _days(d) -> str:
+    return f"{d} day" if d == 1 else f"{d} days"
+
+
+OUTCOME_TEXT = {
+    "tp": "failed {d} later (TP)",
+    "early": "failed {d} later: flagged early (replaced too soon)",
+    "too_late": "failed {d} later: flagged too late (FN)",
+    "fp": "did not fail in the data (FP)",
+    "neutral": "failed {d} later, after the window (neutral)",
+    "fn": "failed {d} later, not flagged (FN)",
+}
+
+
+def render_card(card: dict[str, Any]) -> str:
+    """The explanation card: report text now, dashboard text later (one renderer).
+
+    card: serial, model, age_years, date, kind ('alert' | 'missed'), score, tau,
+    outcome, days_to_failure, lines [(text, log_odds)], counterfactual, not_available,
+    margin (log-odds above/below the alert line)."""
+    age = "age unknown" if card.get("age_years") is None else f"{card['age_years']:.1f} years"
+    verb = "flagged" if card["kind"] == "alert" else "last checked"
+    out = [f"Drive {card['serial']} · {card['model']} · {age} · {verb} {card['date']}"]
+    d = card.get("days_to_failure")
+    outcome = OUTCOME_TEXT[card["outcome"]].format(d=_days(d) if d is not None else "")
+    out.append(f"Risk score {card['score']:.2f} (alert threshold {card['tau']:.2f}) · "
+               f"outcome: {outcome}")
+    if card["kind"] == "missed":
+        out.append(f"Stayed {-card['margin']:.1f} log-odds below the alert line.")
+    else:
+        out.append(f"{card['margin']:.1f} log-odds above the alert line.")
+    out.append("Why, compared with a typical healthy drive:")
+    width = max([len(t) for t, _ in card["lines"]] + [40])
+    for i, (text, value) in enumerate(card["lines"]):
+        sign = "+" if value >= 0 else "−"
+        num = f"{'+' if value >= 0 else '−'}{abs(value):.1f}"
+        unit = " log-odds" if i == 0 else ""
+        out.append(f"  {sign} {text.ljust(width)}  {num.rjust(5)}{unit}")
+    if card.get("counterfactual"):
+        out.append(card["counterfactual"])
+    if card.get("not_available"):
+        out.append("Not available for this drive: " + ", ".join(card["not_available"]) + ".")
+    return "\n".join(out)

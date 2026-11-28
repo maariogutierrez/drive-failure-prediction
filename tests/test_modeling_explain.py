@@ -255,3 +255,50 @@ def test_smart_scenarios_are_coherent():
     assert steady["smart_197_days_since_first_nonzero"][1] == 30.0
     assert jump["smart_197_n_increase_days_30d"].tolist() == [0.0, 1.0]
 
+
+# ------------------------------------------------------------- card (D32)
+CARD = {
+    "serial": "ZA1234", "model": "ST12000NM0007", "age_years": 2.1, "date": "2025-03-14",
+    "kind": "alert", "score": 0.31, "tau": 0.1771, "outcome": "tp", "days_to_failure": 9,
+    "lines": [("Pending sectors rose from 0 to 24 in 7 days", 2.4),
+              ("Reallocated sectors 48 (healthy drives: 0)", 1.6),
+              ("Drive model ST12000NM0007 (train failure rate 9.8%/yr)", 0.7),
+              ("Age 2.1 years (younger than the typical 3.3)", -0.3)],
+    "counterfactual": "Would not have been flagged if pending sectors had stayed ≤ 3.",
+    "not_available": ["SMART 187", "SMART 188"], "margin": 1.2,
+}
+
+GOLDEN = """\
+Drive ZA1234 · ST12000NM0007 · 2.1 years · flagged 2025-03-14
+Risk score 0.31 (alert threshold 0.18) · outcome: failed 9 days later (TP)
+1.2 log-odds above the alert line.
+Why, compared with a typical healthy drive:
+  + Pending sectors rose from 0 to 24 in 7 days              +2.4 log-odds
+  + Reallocated sectors 48 (healthy drives: 0)               +1.6
+  + Drive model ST12000NM0007 (train failure rate 9.8%/yr)   +0.7
+  − Age 2.1 years (younger than the typical 3.3)             −0.3
+Would not have been flagged if pending sectors had stayed ≤ 3.
+Not available for this drive: SMART 187, SMART 188."""
+
+
+def test_card_renderer_golden_string():
+    assert ex.render_card(CARD) == GOLDEN
+
+
+def test_card_for_a_missed_failure():
+    card = {**CARD, "kind": "missed", "outcome": "fn", "margin": -2.25, "counterfactual": None}
+    text = ex.render_card(card)
+    assert "last checked 2025-03-14" in text and "not flagged (FN)" in text
+    assert "Stayed 2.2 log-odds below the alert line." in text
+    assert "Would not have been flagged" not in text
+    assert "failed 1 day later" in ex.render_card({**card, "days_to_failure": 1})
+
+
+def test_counterfactual_wording():
+    fams = ex.families(MCFG)
+    assert ex.counterfactual_text("smart_197", {"value": 3.7}, fams["smart_197"]) == \
+        "Would not have been flagged if pending sectors had stayed ≤ 3."
+    assert ex.counterfactual_text("any_critical", {"value": 1.2}, fams["any_critical"]) == \
+        "Would not have been flagged if no more than 1 critical SMART counter had been above 0."
+    assert "several families" in ex.counterfactual_text(None, None, None)
+

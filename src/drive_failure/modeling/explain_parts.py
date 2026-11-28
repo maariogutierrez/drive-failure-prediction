@@ -557,6 +557,194 @@ def ranks(ctx: Ctx, res: dict[str, Any]) -> dict[str, dict[str, int]]:
                                         for f, v in res["permutation"].items()})}
 
 
+# ======================================================================== local
+OUTCOME_KEYS = {1: "tp", 2: "early", 3: "fp", 4: "fn", 5: "too_late", 6: "neutral"}
+
+
+def explain_frame(ctx: Ctx, df: pd.DataFrame) -> pd.DataFrame:
+    """Per row: logit, final score, margin, family contributions, top-5 text lines,
+    counterfactuals per actionable family (D32) and the card text."""
+    ref = json.loads((ctx.out / "reference.json").read_text())
+    X = ctx.enc.transform(df, list(ctx.model.columns), ctx.mcfg, oof=False)
+    Z = ex.LinearExplainer.transform(ctx.model, X)
+    logit = ctx.expl.logit(Z)
+    C = ctx.expl.contributions(Z)
+    fams = ex.families(ctx.mcfg)
+    actionable = ctx.mcfg["explain"]["actionable"]
+    top_n = int(ctx.mcfg["explain"]["top_families_in_card"])
+    seen = set(ctx.enc.categories["model_clean"])
+    rows = []
+    for i in range(len(df)):
+        r = df.iloc[i].to_dict()
+        afr = float(X["model_train_afr"].iloc[i])
+        order = np.argsort(-np.abs(C[i]))[:top_n]
+        lines = [(ex.family_text(ctx.fam[k], fams[ctx.fam[k]], r, ref, afr,
+                                 r.get("model_clean") in seen), float(C[i, k])) for k in order]
+        cf, best = {}, None
+        for fam in actionable:
+            k = ctx.fam.index(fam)
+            lam = ex.counterfactual_fraction(logit[i], ctx.t_star, C[i, k])
+            if lam is None or logit[i] < ctx.t_star:
+                cf[fam] = None
+                continue
+            head = fams[fam]["headline"]
+            j = ctx.expl.names.index(head)
+            z_new = Z[i, j] - lam * (Z[i, j] - ctx.expl.z_ref[j])
+            value = ex.headline_value(ctx.model, head, z_new)
+            cf[fam] = {"fraction": lam, "headline": head, "value": value}
+            if best is None or lam < cf[best]["fraction"]:
+                best = fam
+        cf_text = (None if logit[i] < ctx.t_star else
+                   ex.counterfactual_text(best, cf.get(best) if best else None,
+                                          fams.get(best)))
+        missing = [fams[f"smart_{a}"]["label"].split("(")[1].rstrip(")")
+                   for a in (5, 187, 188, 197, 198) if r.get(f"is_missing_smart_{a}")]
+        if r.get("is_missing_smart_9"):
+            missing.append("SMART 9 (age)")
+        rows.append({"logit": float(logit[i]), "lines": lines, "cf": cf, "cf_best": best,
+                     "cf_text": cf_text, "not_available": missing,
+                     **{f"c_{f}": float(C[i, k]) for k, f in enumerate(ctx.fam)}})
+    out = pd.DataFrame(rows, index=df.index)
+    out["score"] = ex.final_score(out["logit"], ctx.cal, ctx.sel["beta"])
+    out["margin"] = out["logit"] - ctx.t_star
+    return out
+
+
+def card_dict(ctx: Ctx, r: pd.Series, kind: str) -> dict[str, Any]:
+    return {"serial": r["serial_number"], "model": r["model_clean"],
+            "age_years": None if pd.isna(r["age_years"]) else float(r["age_years"]),
+            "date": pd.Timestamp(r["date"]).date().isoformat(), "kind": kind,
+            "score": float(r["score"]), "tau": float(ctx.sel["tau"]), "outcome": r["outcome"],
+            "days_to_failure": None if pd.isna(r["days_to_failure_outcome"])
+            else int(r["days_to_failure_outcome"]),
+            "lines": [tuple(x) for x in r["lines"]], "counterfactual": r["cf_text"],
+            "not_available": list(r["not_available"]), "margin": float(r["margin"])}
+
+
+def worked_case(df: pd.DataFrame, by: str, seed: int) -> pd.Series:
+    """The median case by `by`; ties broken with a seeded shuffle (no cherry-picking)."""
+    d = df.sample(frac=1.0, random_state=seed).sort_values(by, kind="stable")
+    return d.iloc[(len(d) - 1) // 2]
+
+
+def run_local(con, ctx: Ctx) -> dict[str, Any]:
+    """Cards and counterfactuals for every 2025 alert and every missed failure. The
+    explanations are cached; cards and worked cases are re-rendered from the cache."""
+    t0 = time.perf_counter()
+    files = [ctx.data_out / "test_alerts.parquet", ctx.data_out / "test_missed.parquet"]
+    if not ctx.force and all(f.exists() for f in files):
+        return render_local(ctx, *(pd.read_parquet(f) for f in files),
+                            json.loads((ctx.out / "local.json").read_text())
+                            ["missed_without_eligible_row"], t0)
+    run_dir = data.model_paths(ctx.mcfg)["models"] / ctx.rid
+    oc = pd.read_parquet(run_dir / "test_outcomes.parquet")
+    oc["outcome_key"] = oc["outcome"].map(OUTCOME_KEYS)
+    oc["date"] = pd.to_datetime(oc["alert_day"], unit="D")
+    eligible = ", ".join(str_lit(s) for s in ctx.mcfg["replay"]["eligible_status"])
+
+    # alerts: the row of the alert day
+    alerts = oc[oc["alert_day"] >= 0][["serial_number", "date", "outcome_key",
+                                       "first_failure_day", "alert_day"]]
+    con.register("alert_keys", alerts[["serial_number", "date"]])
+    a_rows = explain_rows(con, ctx, "test", ctx.mcfg["replay"]["eligible_status"], 0.0,
+                          "alert_keys")
+    a_rows["date"] = pd.to_datetime(a_rows["date"])
+    a = a_rows.merge(alerts, on=["serial_number", "date"], how="inner")
+    if len(a) != len(alerts):
+        raise RuntimeError(f"{len(alerts)} alerts but {len(a)} Gold rows found")
+
+    # missed failures: their last eligible day in 2025
+    fn = oc[oc["outcome_key"] == "fn"][["serial_number", "outcome_key", "first_failure_day"]]
+    con.register("fn_keys", fn[["serial_number"]])
+    last = query(con, "model/38_last_eligible_day.sql", {
+        "gold": gold_rel(ctx.cfg, "test"), "split": str_lit("test"), "statuses": eligible,
+        "keys": "fn_keys"}).df()
+    last["date"] = pd.to_datetime(last["date"])
+    con.register("fn_day_keys", last)
+    f_rows = explain_rows(con, ctx, "test", ctx.mcfg["replay"]["eligible_status"], 0.0,
+                          "fn_day_keys")
+    f_rows["date"] = pd.to_datetime(f_rows["date"])
+    m = f_rows.merge(last, on=["serial_number", "date"]).merge(fn, on="serial_number")
+    no_row = len(fn) - len(m)
+
+    results = {}
+    for name, df, kind, day_col in (("test_alerts", a, "alert", "alert_day"),
+                                    ("test_missed", m, "missed", None)):
+        e = explain_frame(ctx, df)
+        df = pd.concat([df.reset_index(drop=True), e.reset_index(drop=True)], axis=1)
+        df["outcome"] = df["outcome_key"]
+        ref_day = (df[day_col] if day_col else day_number(df["date"]))
+        df["days_to_failure_outcome"] = np.where(df["first_failure_day"] < 10**6,
+                                                 df["first_failure_day"] - ref_day, np.nan)
+        if kind == "alert" and (df["logit"] < ctx.t_star - 1e-9).any():
+            raise RuntimeError("an alert row is below t*: the logit threshold is wrong")
+        if kind == "missed" and (df["logit"] >= ctx.t_star).any():
+            raise RuntimeError("a missed failure is above t* on its last day")
+        keep = ["serial_number", "date", "outcome", "days_to_failure_outcome", "model_clean",
+                "manufacturer", "age_years", "score", "logit", "margin",
+                *[f"c_{f}" for f in ctx.fam], "cf_best"]
+        out = df[keep].rename(columns={"days_to_failure_outcome": "days_to_failure"}).copy()
+        out["t_star"] = ctx.t_star
+        out["top_families"] = [json.dumps(x) for x in df["lines"]]
+        out["counterfactuals"] = [json.dumps(x) for x in df["cf"]]
+        out["not_available"] = [", ".join(x) for x in df["not_available"]]
+        results[name] = out
+    return render_local(ctx, results["test_alerts"], results["test_missed"], no_row, t0)
+
+
+def render_local(ctx: Ctx, al: pd.DataFrame, missed: pd.DataFrame, no_row: int,
+                 t0: float) -> dict[str, Any]:
+    """Counterfactual text, cards and worked cases from the cached explanations."""
+    fams = ex.families(ctx.mcfg)
+    for df, kind in ((al, "alert"), (missed, "missed")):
+        cfs = [json.loads(x) for x in df["counterfactuals"]]
+        df["cf_text"] = [None if kind == "missed" else
+                         ex.counterfactual_text(b if isinstance(b, str) else None,
+                                                cf.get(b) if isinstance(b, str) else None,
+                                                fams.get(b) if isinstance(b, str) else None)
+                         for b, cf in zip(df["cf_best"], cfs, strict=True)]
+        df["card"] = [ex.render_card({
+            "serial": r["serial_number"], "model": r["model_clean"],
+            "age_years": None if pd.isna(r["age_years"]) else float(r["age_years"]),
+            "date": pd.Timestamp(r["date"]).date().isoformat(), "kind": kind,
+            "score": float(r["score"]), "tau": float(ctx.sel["tau"]), "outcome": r["outcome"],
+            "days_to_failure": None if pd.isna(r["days_to_failure"])
+            else int(r["days_to_failure"]),
+            "lines": [tuple(x) for x in json.loads(r["top_families"])],
+            "counterfactual": r["cf_text"],
+            "not_available": [x for x in r["not_available"].split(", ") if x],
+            "margin": float(r["margin"])}) for _, r in df.iterrows()]
+    al.to_parquet(ctx.data_out / "test_alerts.parquet", index=False)
+    missed.to_parquet(ctx.data_out / "test_missed.parquet", index=False)
+
+    seed = int(ctx.mcfg["explain"]["worked_cases"]["seed"])
+    cases = {}
+    for key in ("tp", "early", "fp"):
+        r = worked_case(al[al["outcome"] == key], "score", seed)
+        cases[key] = {"serial": r["serial_number"], "card": r["card"], "logit": r["logit"],
+                      "contributions": {f: r[f"c_{f}"] for f in ctx.fam}}
+    r = worked_case(missed, "margin", seed)
+    cases["fn"] = {"serial": r["serial_number"], "card": r["card"], "logit": r["logit"],
+                   "contributions": {f: r[f"c_{f}"] for f in ctx.fam}}
+
+    def no_187_188(x: str) -> bool:
+        return "SMART 187" in x or "SMART 188" in x
+
+    summary = {
+        "alerts": len(al), "alerts_by_outcome": al["outcome"].value_counts().to_dict(),
+        "missed": len(missed), "missed_without_eligible_row": no_row,
+        "cf_best_family": al["cf_best"].fillna("none").value_counts().to_dict(),
+        "no_single_family_share": float(al["cf_best"].isna().mean()),
+        "alert_margin_median": float(al["margin"].median()),
+        "missed_margin_median": float(missed["margin"].median()),
+        "missed_not_reporting_187_188": float(missed["not_available"].map(no_187_188).mean()),
+        "alerts_not_reporting_187_188": float(al["not_available"].map(no_187_188).mean()),
+        "worked_cases": cases, "logit_ref": ctx.expl.logit_ref, "t_star": ctx.t_star,
+        "seconds": round(time.perf_counter() - t0, 1),
+    }
+    ex.write_json(summary, ctx.out / "local.json")
+    return summary
+
 # ====================================================================== entry
 def run_explain(cfg, mcfg, lin: ModelLineage, part: str, force: bool) -> None:
     with ex.frozen_files(frozen_paths(mcfg)):
@@ -569,4 +757,8 @@ def run_explain(cfg, mcfg, lin: ModelLineage, part: str, force: bool) -> None:
             g = run_global(con, ctx)
             lin.data["modeling"]["explain"]["global"] = {"ranks": g["ranks"],
                                                          "check": g["check"]}
+        if part in ("local", "all"):
+            loc = run_local(con, ctx)
+            lin.data["modeling"]["explain"]["local"] = {
+                k: loc[k] for k in ("alerts", "alerts_by_outcome", "missed")}
         con.close()
