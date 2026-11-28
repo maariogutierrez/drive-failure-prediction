@@ -251,3 +251,85 @@ model_clean, manufacturer, n_failure_rows.
 
 All versions are kept; each run uses the latest one whose upload date ≤ today, and records
 its file name and SHA-256 in lineage.
+
+---
+
+## Modelling (WP3)
+
+Configuration: `config/modeling.yaml`. Decisions D11-D25 in `docs/decisions.md`.
+
+### Feature sets
+
+The `Model B` column of the Gold table above marks the key-set model. In
+`config/modeling.yaml`:
+
+| set | columns | content |
+|---|---:|---|
+| Model B (`model_b`) | 56 | identity (model_clean, manufacturer, capacity_tb), age (power_on_hours, age_years), critical levels + log1p (SMART 5, 187, 188, 197, 198), any_critical_gt0, n_critical_gt0, 30 dynamics columns, 6 missingness flags, 2 quality flags, `model_train_afr` |
+| Model A (`model_a`) | 70 | Model B + the 14 secondary SMART raw values |
+
+Not used as a feature: `age_bucket` (repeats `age_years`). Never features (leakage guard):
+`serial_number`, `date`, `split`, `year`, `month`, `days_to_failure`, `label_status`,
+`label_fail_*`, and the registry end state (`last_seen`, `terminal_status`,
+`first_failure_date`, `n_days_observed`), plus `flag_post_failure` and `failure`.
+
+**Engineered, train-only:**
+
+| column | type | role | meaning |
+|---|---|---|---|
+| model_train_afr | FLOAT | feature | failures per drive-year of the drive's `model_clean` on the train window, smoothed toward the fleet rate with k = 500 drive-years. Train rows use the out-of-fold value (5 folds by drive, D20); val/test use the full-train value; unseen models get the fleet rate |
+
+Categoricals (`model_clean`, `manufacturer`) use categories fixed on train; unseen values
+become `__unseen__`.
+
+### `data/modeling/` (local, git-ignored)
+
+| file | content |
+|---|---|
+| `train_sample.parquet` | training rows (D11): serial_number, date, label_status, label_fail_30d, drive_bucket (md5 of serial % 100), the Gold feature columns as FLOAT/VARCHAR |
+| `afr_stats.parquet` | model_clean, fold, drive_days, failures on the train window (encoder input) |
+| `sample_manifest.json` | sample counts, realized β, timings |
+| `windows/{val,test}.parquet` | replay universe: serial_number, first_failure_date |
+
+### `data/predictions/<run_id>/{val,test}/year=YYYY/month=MM/part-0.parquet`
+
+One row per eligible drive-day scored (label_status positive, negative, censored_removed
+or censored_period_end).
+
+| column | type | role | meaning |
+|---|---|---|---|
+| serial_number | VARCHAR | identifier | drive |
+| date | DATE | identifier | day t |
+| split | VARCHAR | identifier | val or test |
+| label_status | VARCHAR | label | from Gold |
+| days_to_failure | BIGINT | label | from Gold |
+| score_raw | DOUBLE | score | model output in the sampled space (rule: 0/1) |
+| score_prior | DOUBLE | score | after the prior correction (D13) |
+| score | DOUBLE | score | final score compared with τ (after isotonic, if chosen) |
+
+### `models/` (local, git-ignored)
+
+| path | content |
+|---|---|
+| `<run_id>/model.joblib` | fitted candidate (same interface for all) |
+| `<run_id>/encoders.joblib`, `calibrator.joblib` | train-only encoders; calibration map |
+| `<run_id>/meta.json` | params, feature list, β, calibration choice, τ, val replay summary, sensitivity, cost at τ*, row metrics, reliability bins, PR curve, timings, MLflow run id |
+| `<run_id>/val_tau_table.parquet` | val cost for every τ on the search grid |
+| `<run_id>/{val,test}_outcomes.parquet` | per-drive outcome: serial_number, outcome (0 TN, 1 TP, 2 early, 3 FP, 4 FN, 5 too late, 6 neutral), cost, baseline_cost, alert_day, first_failure_day (days since 1970-01-01; -1 = no alert) |
+| `comparison.json` | val comparison: best grid point per candidate, CIs, paired differences, all grid points |
+| `selection.json` | the frozen selection (below) |
+| `test_results.json` | test evaluation (Task 4) |
+| `test_runs.json` | every look at test (D17): time, forced flag, run id, git commit |
+
+### `models/selection.json`
+
+| field | meaning |
+|---|---|
+| run_id, candidate, kind, params | the selected grid point |
+| tau | val-tuned threshold on the final score |
+| calibration | `prior` or `prior+isotonic` |
+| feature_set, columns, beta | features used and the realized β of the sample |
+| lowest_val_cost_candidate, rule, rule_checks | D16: lowest-cost model and the CI-overlap checks |
+| val | val cost, savings and CIs, TP / early / FP / FN, recall, precision |
+| modeling_config_sha256 | hash of `config/modeling.yaml`; `dfp model test` refuses a mismatch |
+| git_commit, git_dirty, source_snapshot_id, cost_table, selected_at, frozen | lineage |

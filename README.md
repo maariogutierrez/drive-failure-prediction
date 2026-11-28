@@ -1,11 +1,15 @@
 # drive-failure-prediction
 
-A reproducible batch pipeline that turns Backblaze Drive Stats into a clean, tested dataset
-for predicting **which hard drives will fail in the next 30 days**. That lets a storage
-provider replace drives in a planned way instead of after an unplanned failure.
+Predicting **which hard drives will fail in the next 30 days** on Backblaze Drive Stats, so
+a storage provider can replace drives in a planned way instead of after an unplanned
+failure.
 
-UPM - Data Processes - Group 12. This repository covers the data pipeline: the training,
-validation and test data for WP3. Model training is out of scope.
+UPM - Data Processes - Group 12. This repository covers:
+
+- the **data pipeline**: a reproducible DuckDB Bronze → Silver → Gold build of the
+  training, validation and test data;
+- the **WP3 modelling**: candidate models compared on a cost-aware, drive-level replay
+  (Task 3) and a single evaluation of the selected model on 2025 (Task 4).
 
 ## Architecture
 
@@ -34,6 +38,16 @@ flowchart LR
     S2 & S3 --> G2
     G1 --> G3
     COST[/"config/costs/<br/>cost_table_*.csv"/] --> G3
+    subgraph Modeling - WP3
+        M1["training sample<br/>all positives + 2% hashed negatives"]
+        M2["candidates<br/>logreg · RF · LightGBM"]
+        M3["calibration<br/>prior correction · isotonic"]
+        M4["val replay<br/>cost · τ · bootstrap CIs"]
+        M5[/"models/selection.json<br/>frozen"/]
+        M6["test 2025<br/>run once"]
+    end
+    G1 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6
+    COST --> M4
 ```
 
 - **Engine:** DuckDB only, fully open source. All transformations are plain DuckDB SQL
@@ -46,6 +60,10 @@ flowchart LR
   date range, cost-table version, row counts, flags, check results and timings.
 - **Idempotent and resumable:** each month is written atomically. Months already built are
   skipped unless you pass `--force`.
+
+- **Modelling:** SQL in `sql/model/` samples and reads Gold month by month; Python
+  (`src/drive_failure/modeling/`) trains, calibrates and replays. Settings live in
+  `config/modeling.yaml`; runs are tracked in MLflow (`mlruns/`) and in `runs/`.
 
 Design decisions and deviations from WP2 are in [`docs/decisions.md`](docs/decisions.md).
 Every column is described in [`docs/data_dictionary.md`](docs/data_dictionary.md). The
@@ -68,8 +86,10 @@ warm-up, and January 2026 is only used to label December 2025. Gold rows run fro
 ## How to run
 
 Requirements: Linux or macOS, [uv](https://docs.astral.sh/uv/), network access to
-`s3.us-west-004.backblazeb2.com`, about 12 GB of free disk and 16 GB of RAM. DuckDB uses up
-to 10 GB; change `duckdb.memory_limit` in `config/pipeline.yaml` if needed.
+`s3.us-west-004.backblazeb2.com` (pipeline only), and 16 GB of RAM. DuckDB uses up to
+10 GB; change `duckdb.memory_limit` in `config/pipeline.yaml` if needed. Disk: about 12 GB
+for Silver + Gold, plus about 6 GB for modelling (val predictions of every grid point
+~2.5 GB, test predictions ~3 GB, models ~60 MB).
 
 ```bash
 uv sync                               # Python 3.12 + pinned dependencies
@@ -83,6 +103,18 @@ uv run dfp summary --start 2023-12-01 --end 2026-01-31 # per-split counts + KPI 
 uv run pytest                         # synthetic tests, no network
 uv run pytest -m data                 # extra checks on your local data/gold
 uv run ruff check
+```
+
+Modelling (WP3), after the full build. Times are from the reference laptop (8 cores):
+
+```bash
+uv run dfp model sample               # training sample + never-alert check (~4 min)
+uv run dfp model train --all          # all candidates and grid points, val only (~50 min)
+uv run dfp model compare              # val table, bootstrap CIs by drive (~20 s)
+uv run dfp model select               # D16 rule -> models/selection.json (seconds)
+uv run dfp model test                 # once only; a second run needs --force (~30 min)
+uv run dfp model report               # figures + docs/model_selection.md, test_evaluation.md
+uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db   # browse the runs
 ```
 
 Other commands: `dfp silver …` and `dfp gold …` run one layer each. `--force` rebuilds
@@ -107,7 +139,12 @@ data/silver/daily_telemetry/year=YYYY/month=MM/part-0.parquet   + _manifest.json
 data/silver/{failure_events,drive_registry,smart_first_nonzero}/
 data/gold/daily/year=YYYY/month=MM/part-0.parquet               + _manifest.json
 data/gold/{drive,failure_event,summary}/
-runs/<timestamp>.json                                           lineage
+data/modeling/                     training sample, encoder stats, window facts
+data/predictions/<run_id>/{val,test}/year=YYYY/month=MM/part-0.parquet
+models/<run_id>/                   model, encoders, calibrator, meta, per-drive outcomes
+models/{comparison,selection,test_results}.json
+mlruns/                            MLflow (SQLite + artifacts)
+runs/<timestamp>.json              lineage
 ```
 
 `drive_registry` is **label-only**: its `last_seen` and `terminal_status` are future
@@ -121,6 +158,30 @@ snapshot's failure events (decision D5) and written to `data/gold/summary/baseli
 2025 = 4,306 failure events × $1,800 = **$7,750,800**. Full-run results are in
 [`docs/run_report.md`](docs/run_report.md).
 
+## Results
+
+Replay cost (D14): one alert per drive, $300 per replacement, $1,800 per unplanned
+failure. CIs: 1,000 bootstrap resamples by drive.
+
+| | Val (2024-10 → 11, 680 failures) | Test (2025, 4,306 failures) |
+|---|---:|---:|
+| Run to failure | $1,224,000 | $7,750,800 |
+| SMART rule (alert on any critical counter > 0) | $6,832,500 | $11,627,100 |
+| **Selected: logistic regression (B), τ = 0.177** | **$1,013,400** [$0.94M, $1.09M] | **$5,772,000** [$5.58M, $5.96M] |
+| Savings vs run to failure | 17.2% [14.0%, 20.7%] | **25.5%** [24.3%, 26.8%] |
+| Failures prevented (TP + early in window) | 35.9% | 38.2% |
+
+- **Task 3** ([`docs/model_selection.md`](docs/model_selection.md)): four models (logistic
+  regression, random forest, two LightGBM) all save 17–20% on val and cannot be told apart
+  with 680 failures. The pre-registered rule (D16) picks the simplest one.
+- **Task 4** ([`docs/test_evaluation.md`](docs/test_evaluation.md)): on 2025 the model
+  beats run to failure and the SMART rule, with both paired 95% CIs below zero
+  (**H1 supported**). Test saves more than val mainly because a one-year window counts
+  failures prevented by early alerts; the like-for-like prevented rate is 36% vs 38%.
+  Recall is weak for drives that do not report SMART 187/188 (Toshiba, WDC, HGST).
+- WP1 quoted $7.45M (4,137 failures in an older data release); this snapshot has 4,306
+  failures in 2025 (D5).
+
 ## Data licence and citation
 
 The data is **Backblaze Drive Stats**, © Backblaze, Inc., from
@@ -132,4 +193,5 @@ outputs stay local and are git-ignored. If you use the outputs, cite:
 > Backblaze, Inc. *Backblaze Drive Stats - Hard Drive Test Data*.
 > https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data
 
-The code in this repository is our own coursework.
+The code is our own coursework, released under the [MIT licence](LICENSE). The licence
+covers the code only; the Backblaze data keeps its own terms above.
