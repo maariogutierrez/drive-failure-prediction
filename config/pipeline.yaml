@@ -48,6 +48,8 @@ quality:
 
 duckdb:
   memory_limit: 10GB
+  # `dfp model ...` runs DuckDB next to Python/sklearn in one process: lower cap (D26)
+  modeling_memory_limit: 4GB
   threads: 4
   temp_directory: data/tmp
   preserve_insertion_order: false

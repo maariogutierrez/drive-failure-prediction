@@ -221,3 +221,19 @@ Configuration: `config/modeling.yaml`. Code: `src/drive_failure/modeling/`, `sql
 - **Why:** MLflow 3.18 refuses the plain `mlruns/` file store unless an opt-out
   environment flag is set; the file store gets no more updates. SQLite is MLflow's
   supported local backend and still needs no server.
+
+## D26 - Test-scale memory: lower DuckDB cap for modelling, row metrics in SQL
+
+- **What:** `dfp model ...` opens DuckDB with `duckdb.modeling_memory_limit` = 4 GB
+  (`config/pipeline.yaml`) instead of the pipeline's 10 GB, and computes the row-level
+  metrics (PR-AUC, ROC-AUC, Brier, log loss) exactly in DuckDB (`sql/model/36`) instead of
+  loading every labelled row into Python. A unit test checks that the SQL matches
+  scikit-learn; on val they agree to 10 decimals.
+- **Why:** the first two `dfp model test` runs (2026-11-27 19:25 and 2026-11-28 11:04) were
+  killed by the Linux out-of-memory killer (10.9 GB and 12.6 GB resident) just after
+  scoring 2025. DuckDB's 10 GB buffer plus 117M labelled rows in pandas and sklearn did not
+  fit in 16 GB next to the desktop. Both runs stopped before any test metric was computed;
+  `models/test_runs.json` records them, so the final run is a `--force` run.
+- **Cost:** DuckDB spills more to `data/tmp` and is a little slower. The model, τ,
+  calibration and `config/modeling.yaml` are unchanged, so the frozen selection still
+  applies.

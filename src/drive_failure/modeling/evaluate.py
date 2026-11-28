@@ -12,7 +12,6 @@ import numpy as np
 import pandas as pd
 import typer
 
-from drive_failure.db import connect
 from drive_failure.lineage import ModelLineage
 from drive_failure.modeling import data
 from drive_failure.modeling.calibration import (
@@ -74,7 +73,7 @@ def never_alert_check(con, cfg: dict[str, Any], mcfg: dict[str, Any],
 
 
 def run_sample(cfg: dict[str, Any], mcfg: dict[str, Any], lin: ModelLineage) -> None:
-    con = connect(cfg, remote=False)
+    con = data.model_connect(cfg)
     stats = data.build_training_sample(con, cfg, mcfg)
     checks = never_alert_check(con, cfg, mcfg, Costs.from_table(lin.data["cost_table"]))
     con.close()
@@ -312,7 +311,7 @@ def run_train(cfg, mcfg, lin: ModelLineage, candidates: list[str], force: bool) 
     beta = float(manifest["beta_realized"])
     enc = TrainEncoders.fit(afr, sample, mcfg)
     costs = Costs.from_table(lin.data["cost_table"])
-    con = connect(cfg, remote=False)
+    con = data.model_connect(cfg)
     window = load_window(con, cfg, mcfg, "val")
     done = lin.data["modeling"].setdefault("trained", [])
     for cand in candidates:
@@ -814,7 +813,7 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool,
     cal = joblib.load(folder / "calibrator.joblib")
     costs = Costs.from_table(lin.data["cost_table"])
     L, H = _replay_settings(mcfg)
-    con = connect(cfg, remote=False)
+    con = data.model_connect(cfg)
     window = load_window(con, cfg, mcfg, split)
     if not rehearsal:
         # D17: the record of this look is written before any test number is computed
@@ -857,11 +856,11 @@ def run_test(cfg, mcfg, lin: ModelLineage, force: bool, appendix: bool,
                                  for x in mcfg["replay"]["sensitivity_lead_days"]},
                  "used_for_selection": cand in (sel["candidate"], "smart_rule")}
         if cand == sel["candidate"]:
-            cr = data.calibration_rows(con, mcfg, rid, split, score="score")
-            y, p = cr["y"].to_numpy(np.int8), cr["score"].to_numpy(np.float64)
-            entry["row_metrics"] = _row_metrics(y, p)
-            entry["labelled_rows"], entry["positive_rows"] = int(len(y)), int(y.sum())
-            del cr, y, p
+            # exact metrics in DuckDB: test's ~117M labelled rows stay out of Python (D26)
+            rm = data.row_metrics(con, data.predictions_relation(mcfg, rid, split))
+            entry["labelled_rows"] = rm.pop("labelled_rows")
+            entry["positive_rows"] = rm.pop("positive_rows")
+            entry["row_metrics"] = rm
         results["policies"][cand] = entry
     con.close()
 

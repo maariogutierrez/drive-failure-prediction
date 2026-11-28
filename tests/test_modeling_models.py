@@ -80,3 +80,29 @@ def test_params_from_inherits_fixed_settings_but_keeps_own_features():
     spec = resolved_spec(MCFG, "lgbm_a")
     assert spec["features"] == "model_a" and "grid" not in spec
     assert spec["learning_rate"] == MCFG["candidates"]["lgbm_b"]["learning_rate"]
+
+
+def test_sql_row_metrics_match_sklearn():
+    """sql/model/36 (used on test) gives the same numbers as scikit-learn (used on val)."""
+    import pandas as pd
+
+    from drive_failure.modeling.data import row_metrics
+    from drive_failure.modeling.evaluate import _row_metrics
+
+    rng = np.random.default_rng(1)
+    n = 20_000
+    y = (rng.random(n) < 0.05).astype(int)
+    p = np.clip(rng.beta(1, 30, n) + y * rng.random(n) * 0.2, 0, 1)
+    p = np.round(p, 3)                          # many ties, like isotonic output
+    p[:5] = [0.0, 1.0, 0.0, 1.0, 0.5]           # clipping at the edges
+    df = pd.DataFrame({"score": p, "label_status": np.where(y == 1, "positive", "negative")})
+    df = pd.concat([df, pd.DataFrame({"score": [0.3], "label_status": ["censored_removed"]})])
+    con = duckdb.connect()
+    con.register("preds", df)
+    got = row_metrics(con, "preds")
+    want = _row_metrics(y, p)
+    assert got["labelled_rows"] == n and got["positive_rows"] == int(y.sum())
+    for k in ("pr_auc", "roc_auc", "brier", "log_loss"):
+        assert got[k] == pytest.approx(want[k], rel=1e-9), k
+    # the connection is free for streaming queries afterwards
+    assert len(con.sql("SELECT * FROM range(5)").to_arrow_reader(2).read_all()) == 5

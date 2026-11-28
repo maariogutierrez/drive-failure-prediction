@@ -206,3 +206,24 @@ def window_facts(con, cfg: dict[str, Any], mcfg: dict[str, Any], split: str) -> 
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(out, index=False)
     return df
+
+
+def model_connect(cfg: dict[str, Any]):
+    """Local DuckDB for `dfp model ...`: the lower modelling memory cap (D26)."""
+    from drive_failure.db import connect
+
+    return connect(cfg, remote=False,
+                   memory_limit=cfg["duckdb"].get("modeling_memory_limit"))
+
+
+def row_metrics(con, relation: str, score: str = "score") -> dict[str, float]:
+    """Exact PR-AUC, ROC-AUC, Brier and log loss in DuckDB (sql/model/36)."""
+    cur = query(con, "model/36_row_metrics.sql", {"predictions": relation, "score": score})
+    cols = [c[0] for c in cur.description]
+    (row,) = cur.fetchall()          # fetch to the end: leaves no open result behind
+    out = dict(zip(cols, row, strict=True))
+    return {k: (int(v) if k.endswith("_rows") else float(v)) for k, v in out.items()}
+
+
+def predictions_relation(mcfg: dict[str, Any], run: str, split: str) -> str:
+    return parquet_relation(prediction_files(mcfg, run, split))
