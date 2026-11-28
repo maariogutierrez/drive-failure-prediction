@@ -237,3 +237,8 @@ Configuration: `config/modeling.yaml`. Code: `src/drive_failure/modeling/`, `sql
 - **Cost:** DuckDB spills more to `data/tmp` and is a little slower. The model, τ,
   calibration and `config/modeling.yaml` are unchanged, so the frozen selection still
   applies.
+- **Result:** the third run finished (`runs/20261128T105626Z.json`, 18 min) with a peak of
+  12.8 GB resident, about the same as the killed run (12.6 GB resident plus about 3 GB in
+  swap) and well above the 6.6 GB of the val rehearsal. It fit, but the margin on a 16 GB
+  laptop is thin; the remaining peak is on the Python side, not DuckDB. Close other heavy
+  applications before `dfp model test`, or lower `modeling_memory_limit` further.

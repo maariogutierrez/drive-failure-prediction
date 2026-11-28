@@ -66,7 +66,9 @@ def money_ci(ci) -> str:
 
 
 def pct(x: float | None, digits: int = 1) -> str:
-    return "-" if x is None else f"{x * 100:.{digits}f}%"
+    if x is None:
+        return "-"
+    return f"{x * 100:.{digits}f}%".replace("-", "−")
 
 
 def pct_ci(ci) -> str:
@@ -209,6 +211,7 @@ def fig_reliability(metas: dict[str, dict], out: Path) -> Path:
 def fig_test_cost(rows: list[dict], out: Path) -> Path:
     style()
     fig, ax = plt.subplots(figsize=(6.4, 3.6))
+    ax.set_axisbelow(True)
     names = [r["candidate"] for r in rows]
     cost = np.array([r["cost"] for r in rows]) / 1e6
     lo = cost - np.array([r["cost_ci"][0] for r in rows]) / 1e6
