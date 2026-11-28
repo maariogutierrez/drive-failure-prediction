@@ -180,6 +180,20 @@ def model_test(
                                                                    appendix))
 
 
+@model_app.command("explain")
+def model_explain(
+    part: Annotated[str, typer.Option(help="global | local | stability | all")] = "all",
+    force: ForceOpt = False,
+) -> None:
+    """Explain the frozen selected model (D27-D34). Each part caches its results."""
+    from drive_failure.modeling import explain_parts
+
+    if part not in ("global", "local", "stability", "all"):
+        raise typer.BadParameter("--part must be global, local, stability or all")
+    _model_run("explain", lambda cfg, mcfg, lin: explain_parts.run_explain(cfg, mcfg, lin,
+                                                                          part, force))
+
+
 @model_app.command("report")
 def model_report() -> None:
     """Figures + docs/model_selection.md (and docs/test_evaluation.md after test)."""

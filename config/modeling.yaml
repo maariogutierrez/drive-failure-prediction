@@ -131,3 +131,218 @@ selection:
 
 scoring:
   batch_rows: 1000000              # rows per Arrow batch when scoring a month
+
+# D27-D34 - explainability of the frozen selected model (`dfp model explain`).
+# Changing this section does not touch the selection: `dfp model explain` checks that
+# every OTHER section is identical to the config the selection was made with.
+explain:
+  # D27 - feature families: every Model B column belongs to exactly one family
+  families:
+    smart_5:
+      label: "Reallocated sectors (SMART 5)"
+      unit: sectors
+      kind: smart
+      headline: smart_5_raw
+      members: [smart_5_raw, smart_5_log1p, smart_5_delta_1d, smart_5_delta_7d,
+                smart_5_delta_30d, smart_5_max_7d, smart_5_n_increase_days_30d,
+                smart_5_days_since_first_nonzero, is_missing_smart_5]
+    smart_187:
+      label: "Reported uncorrectable errors (SMART 187)"
+      unit: errors
+      kind: smart
+      headline: smart_187_raw
+      members: [smart_187_raw, smart_187_log1p, smart_187_delta_1d, smart_187_delta_7d,
+                smart_187_delta_30d, smart_187_max_7d, smart_187_n_increase_days_30d,
+                smart_187_days_since_first_nonzero, is_missing_smart_187]
+    smart_188:
+      label: "Command timeouts (SMART 188)"
+      unit: timeouts
+      kind: smart
+      headline: smart_188_raw
+      members: [smart_188_raw, smart_188_log1p, smart_188_delta_1d, smart_188_delta_7d,
+                smart_188_delta_30d, smart_188_max_7d, smart_188_n_increase_days_30d,
+                smart_188_days_since_first_nonzero, is_missing_smart_188]
+    smart_197:
+      label: "Pending sectors (SMART 197)"
+      unit: sectors
+      kind: smart
+      headline: smart_197_raw
+      members: [smart_197_raw, smart_197_log1p, smart_197_delta_1d, smart_197_delta_7d,
+                smart_197_delta_30d, smart_197_max_7d, smart_197_n_increase_days_30d,
+                smart_197_days_since_first_nonzero, is_missing_smart_197]
+    smart_198:
+      label: "Offline uncorrectable sectors (SMART 198)"
+      unit: sectors
+      kind: smart
+      headline: smart_198_raw
+      members: [smart_198_raw, smart_198_log1p, smart_198_delta_1d, smart_198_delta_7d,
+                smart_198_delta_30d, smart_198_max_7d, smart_198_n_increase_days_30d,
+                smart_198_days_since_first_nonzero, is_missing_smart_198]
+    any_critical:
+      label: "Any critical warning"
+      unit: counters
+      kind: smart_summary
+      headline: n_critical_gt0
+      members: [any_critical_gt0, n_critical_gt0]
+    age:
+      label: "Age"
+      unit: years
+      kind: age
+      headline: age_years
+      members: [power_on_hours, age_years, is_missing_smart_9, flag_poh_invalid]
+    drive_model:
+      label: "Drive model & maker"
+      kind: identity
+      members: [model_clean, manufacturer, model_train_afr]
+    capacity:
+      label: "Capacity"
+      unit: TB
+      kind: identity
+      headline: capacity_tb
+      members: [capacity_tb, flag_capacity_invalid]
+  # Model A only (LightGBM second opinion): one family per secondary SMART attribute
+  secondary_families:
+    smart_1:
+      label: "Read error rate (SMART 1)"
+      members: [smart_1_raw]
+    smart_7:
+      label: "Seek error rate (SMART 7)"
+      members: [smart_7_raw]
+    smart_10:
+      label: "Spin retry count (SMART 10)"
+      members: [smart_10_raw]
+    smart_12:
+      label: "Power cycle count (SMART 12)"
+      members: [smart_12_raw]
+    smart_184:
+      label: "End-to-end errors (SMART 184)"
+      members: [smart_184_raw]
+    smart_189:
+      label: "High fly writes (SMART 189)"
+      members: [smart_189_raw]
+    smart_190:
+      label: "Airflow temperature (SMART 190)"
+      members: [smart_190_raw]
+    smart_192:
+      label: "Power-off retracts (SMART 192)"
+      members: [smart_192_raw]
+    smart_193:
+      label: "Load cycle count (SMART 193)"
+      members: [smart_193_raw]
+    smart_194:
+      label: "Temperature (SMART 194)"
+      members: [smart_194_raw]
+    smart_199:
+      label: "UDMA CRC errors (SMART 199)"
+      members: [smart_199_raw]
+    smart_240:
+      label: "Head flying hours (SMART 240)"
+      members: [smart_240_raw]
+    smart_241:
+      label: "Total LBAs written (SMART 241)"
+      members: [smart_241_raw]
+    smart_242:
+      label: "Total LBAs read (SMART 242)"
+      members: [smart_242_raw]
+  # families a counterfactual may use (D32): interpretable and actionable, never identity
+  actionable: [smart_5, smart_187, smart_188, smart_197, smart_198, any_critical]
+  labels:
+    smart_5_raw: "Reallocated sectors"
+    smart_5_log1p: "Reallocated sectors, log scale"
+    smart_5_delta_1d: "Reallocated sectors, change over 1 day"
+    smart_5_delta_7d: "Reallocated sectors, change over 7 days"
+    smart_5_delta_30d: "Reallocated sectors, change over 30 days"
+    smart_5_max_7d: "Reallocated sectors, highest in the last 7 days"
+    smart_5_n_increase_days_30d: "Reallocated sectors, days with an increase in the last 30 days"
+    smart_5_days_since_first_nonzero: "Reallocated sectors, days since first above 0"
+    is_missing_smart_5: "Reallocated sectors not reported by the drive"
+    smart_187_raw: "Reported uncorrectable errors"
+    smart_187_log1p: "Reported uncorrectable errors, log scale"
+    smart_187_delta_1d: "Reported uncorrectable errors, change over 1 day"
+    smart_187_delta_7d: "Reported uncorrectable errors, change over 7 days"
+    smart_187_delta_30d: "Reported uncorrectable errors, change over 30 days"
+    smart_187_max_7d: "Reported uncorrectable errors, highest in the last 7 days"
+    smart_187_n_increase_days_30d: "Reported uncorrectable errors, days with an increase in the last 30 days"
+    smart_187_days_since_first_nonzero: "Reported uncorrectable errors, days since first above 0"
+    is_missing_smart_187: "Reported uncorrectable errors not reported by the drive"
+    smart_188_raw: "Command timeouts"
+    smart_188_log1p: "Command timeouts, log scale"
+    smart_188_delta_1d: "Command timeouts, change over 1 day"
+    smart_188_delta_7d: "Command timeouts, change over 7 days"
+    smart_188_delta_30d: "Command timeouts, change over 30 days"
+    smart_188_max_7d: "Command timeouts, highest in the last 7 days"
+    smart_188_n_increase_days_30d: "Command timeouts, days with an increase in the last 30 days"
+    smart_188_days_since_first_nonzero: "Command timeouts, days since first above 0"
+    is_missing_smart_188: "Command timeouts not reported by the drive"
+    smart_197_raw: "Pending sectors"
+    smart_197_log1p: "Pending sectors, log scale"
+    smart_197_delta_1d: "Pending sectors, change over 1 day"
+    smart_197_delta_7d: "Pending sectors, change over 7 days"
+    smart_197_delta_30d: "Pending sectors, change over 30 days"
+    smart_197_max_7d: "Pending sectors, highest in the last 7 days"
+    smart_197_n_increase_days_30d: "Pending sectors, days with an increase in the last 30 days"
+    smart_197_days_since_first_nonzero: "Pending sectors, days since first above 0"
+    is_missing_smart_197: "Pending sectors not reported by the drive"
+    smart_198_raw: "Offline uncorrectable sectors"
+    smart_198_log1p: "Offline uncorrectable sectors, log scale"
+    smart_198_delta_1d: "Offline uncorrectable sectors, change over 1 day"
+    smart_198_delta_7d: "Offline uncorrectable sectors, change over 7 days"
+    smart_198_delta_30d: "Offline uncorrectable sectors, change over 30 days"
+    smart_198_max_7d: "Offline uncorrectable sectors, highest in the last 7 days"
+    smart_198_n_increase_days_30d: "Offline uncorrectable sectors, days with an increase in the last 30 days"
+    smart_198_days_since_first_nonzero: "Offline uncorrectable sectors, days since first above 0"
+    is_missing_smart_198: "Offline uncorrectable sectors not reported by the drive"
+    smart_1_raw: "Read error rate"
+    smart_7_raw: "Seek error rate"
+    smart_10_raw: "Spin retry count"
+    smart_12_raw: "Power cycle count"
+    smart_184_raw: "End-to-end errors"
+    smart_189_raw: "High fly writes"
+    smart_190_raw: "Airflow temperature"
+    smart_192_raw: "Power-off retracts"
+    smart_193_raw: "Load cycle count"
+    smart_194_raw: "Temperature"
+    smart_199_raw: "UDMA CRC errors"
+    smart_240_raw: "Head flying hours"
+    smart_241_raw: "Total LBAs written"
+    smart_242_raw: "Total LBAs read"
+    any_critical_gt0: "Any critical SMART counter above 0"
+    n_critical_gt0: "Number of critical SMART counters above 0"
+    power_on_hours: "Power-on hours"
+    age_years: "Age in years"
+    is_missing_smart_9: "Power-on hours not reported"
+    flag_poh_invalid: "Power-on hours impossible (flagged)"
+    model_clean: "Drive model"
+    manufacturer: "Manufacturer"
+    model_train_afr: "Failure rate of this drive model on the train window (per drive-year)"
+    capacity_tb: "Capacity (TB)"
+    flag_capacity_invalid: "Capacity impossible (flagged)"
+  # D28 - reference = mean transformed vector of val negatives, md5 hash sample
+  reference:
+    split: val
+    sample_rate: 0.05           # of val negative rows (~0.9M rows)
+    hash_salt: "42"
+  # D29 / D31 - fixed val sample for TreeSHAP and the stability refits
+  sample:
+    rate: 0.06                  # of val eligible rows (~1.1M) + every val alert row
+    hash_salt: "42"
+  # D30 - grouped permutation importance on val
+  permutation:
+    repeats: 3
+    seed: 42
+  # D31 - stability bootstrap of the training sample, by drive
+  stability:
+    resamples: 30
+    seed: 42
+    n_jobs: 3                   # parallel refits, within 16 GB
+    unstable_rank_span: 3
+    unstable_sign_flip_share: 0.10
+  # D33 - effect curves: grid from the healthy reference to the p99 of val alerts
+  effect_curves:
+    points: 60
+    quantile: 0.99
+  # worked cases: the median-score alert of each outcome (FN: median margin), seeded ties
+  worked_cases:
+    outcomes: [tp, early, fp, fn]
+    seed: 42
+  top_families_in_card: 5
