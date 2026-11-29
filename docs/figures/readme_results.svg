@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 392" width="1240" height="392" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect width="1240" height="392" rx="14" fill="#FFFFFF"/>
+<text x="40" y="42" font-size="16" font-weight="700" fill="#1E293B">Total maintenance cost, 2025</text>
+<text x="40" y="62" font-size="12" fill="#64748B">US$ million · lower is better · whisker = 95% CI</text>
+<line x1="190.0" y1="82" x2="190.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="190.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">0</text>
+<line x1="310.0" y1="82" x2="310.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="310.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">4</text>
+<line x1="430.0" y1="82" x2="430.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="430.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">8</text>
+<line x1="550.0" y1="82" x2="550.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="550.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">12</text>
+<text x="178" y="115" font-size="13.5" fill="#1E293B" text-anchor="end">Run to failure</text>
+<text x="178" y="131" font-size="11" fill="#64748B" text-anchor="end">no prediction</text>
+<path d="M190.0 96.0 h228.5 a4 4 0 0 1 4 4 v36.0 a4 4 0 0 1 -4 4 h-228.5 z" fill="#94A3B8"/>
+<text x="430.5" y="123.0" font-size="13" font-weight="700" fill="#1E293B">$7.75M</text>
+<text x="178" y="185" font-size="13.5" fill="#1E293B" text-anchor="end">SMART rule</text>
+<text x="178" y="201" font-size="11" fill="#64748B" text-anchor="end">alert on any error</text>
+<path d="M190.0 166.0 h344.8 a4 4 0 0 1 4 4 v36.0 a4 4 0 0 1 -4 4 h-344.8 z" fill="#CBD5E1"/>
+<text x="546.8" y="193.0" font-size="13" font-weight="700" fill="#1E293B">$11.63M</text>
+<text x="178" y="255" font-size="13.5" font-weight="700" fill="#1E293B" text-anchor="end">Our model</text>
+<text x="178" y="271" font-size="11" fill="#64748B" text-anchor="end">logistic regression</text>
+<path d="M190.0 236.0 h169.2 a4 4 0 0 1 4 4 v36.0 a4 4 0 0 1 -4 4 h-169.2 z" fill="#2563EB"/>
+<g stroke="#1E293B" stroke-width="1.6"><line x1="357.4" y1="258.0" x2="368.8" y2="258.0"/><line x1="357.4" y1="252.0" x2="357.4" y2="264.0"/><line x1="368.8" y1="252.0" x2="368.8" y2="264.0"/></g>
+<text x="376.8" y="263.0" font-size="13" font-weight="700" fill="#1E293B">$5.77M</text>
+<line x1="422.5" y1="140" x2="422.5" y2="286" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="432.5" y="240" width="146" height="36" rx="8" fill="#ECFDF5" stroke="#86EFAC"/>
+<text x="505.5" y="256" font-size="13.5" font-weight="800" fill="#15803D" text-anchor="middle">−25.5% cost</text>
+<text x="505.5" y="270" font-size="11" fill="#166534" text-anchor="middle">≈ $2.0M saved / year</text>
+<line x1="640" y1="30" x2="640" y2="362" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="680" y="42" font-size="16" font-weight="700" fill="#1E293B">What makes the model raise an alert</text>
+<text x="680" y="62" font-size="12" fill="#64748B">Extra validation cost (US$ k) if the signal is shuffled</text>
+<line x1="880.0" y1="78" x2="880.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="880.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">0</text>
+<line x1="955.0" y1="78" x2="955.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="955.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">25</text>
+<line x1="1030.0" y1="78" x2="1030.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="1030.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">50</text>
+<line x1="1105.0" y1="78" x2="1105.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="1105.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">75</text>
+<line x1="1180.0" y1="78" x2="1180.0" y2="296" stroke="#E2E8F0" stroke-width="1"/>
+<text x="1180.0" y="314" font-size="11.5" fill="#64748B" text-anchor="middle">100</text>
+<text x="870" y="94.5" font-size="12.5" fill="#1E293B" text-anchor="end">Any critical counter &gt; 0</text>
+<path d="M880.0 82.0 h275.3 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-275.3 z" fill="#2563EB"/>
+<text x="1165.3" y="94.5" font-size="11.5" fill="#64748B">93</text>
+<text x="870" y="118.5" font-size="12.5" fill="#1E293B" text-anchor="end">Pending sectors (197)</text>
+<path d="M880.0 106.0 h225.8 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-225.8 z" fill="#2563EB"/>
+<text x="1115.8" y="118.5" font-size="11.5" fill="#64748B">77</text>
+<text x="870" y="142.5" font-size="12.5" fill="#1E293B" text-anchor="end">Reallocated sectors (5)</text>
+<path d="M880.0 130.0 h145.4 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-145.4 z" fill="#2563EB"/>
+<text x="1035.4" y="142.5" font-size="11.5" fill="#64748B">50</text>
+<text x="870" y="166.5" font-size="12.5" fill="#1E293B" text-anchor="end">Uncorrectable errors (187)</text>
+<path d="M880.0 154.0 h116.3 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-116.3 z" fill="#2563EB"/>
+<text x="1006.3" y="166.5" font-size="11.5" fill="#64748B">40</text>
+<text x="870" y="190.5" font-size="12.5" fill="#1E293B" text-anchor="end">Offline uncorrectable (198)</text>
+<path d="M880.0 178.0 h81.2 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-81.2 z" fill="#2563EB"/>
+<text x="971.2" y="190.5" font-size="11.5" fill="#64748B">28</text>
+<text x="870" y="214.5" font-size="12.5" fill="#1E293B" text-anchor="end">Drive model &amp; maker</text>
+<path d="M880.0 202.0 h38.9 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-38.9 z" fill="#94A3B8"/>
+<text x="928.9" y="214.5" font-size="11.5" fill="#64748B">14</text>
+<text x="870" y="238.5" font-size="12.5" fill="#1E293B" text-anchor="end">Command timeouts (188)</text>
+<path d="M880.0 226.0 h23.3 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-23.3 z" fill="#2563EB"/>
+<text x="913.3" y="238.5" font-size="11.5" fill="#64748B">9</text>
+<text x="870" y="262.5" font-size="12.5" fill="#1E293B" text-anchor="end">Age</text>
+<path d="M880.0 250.0 h22.7 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-22.7 z" fill="#94A3B8"/>
+<text x="912.7" y="262.5" font-size="11.5" fill="#64748B">9</text>
+<text x="870" y="286.5" font-size="12.5" fill="#1E293B" text-anchor="end">Capacity</text>
+<path d="M880.0 274.0 h10.7 a4 4 0 0 1 4 4 v8.0 a4 4 0 0 1 -4 4 h-10.7 z" fill="#94A3B8"/>
+<text x="900.7" y="286.5" font-size="11.5" fill="#64748B">5</text>
+<rect x="680" y="344" width="12" height="12" rx="2" fill="#2563EB"/>
+<text x="698" y="354" font-size="12" fill="#1E293B">SMART error counter</text>
+<rect x="840" y="344" width="12" height="12" rx="2" fill="#94A3B8"/>
+<text x="858" y="354" font-size="12" fill="#1E293B">drive context</text>
+<text x="40" y="354" font-size="12" fill="#64748B">$300 per planned replacement · $1,800 per unplanned failure · 4,306 failures in 2025</text>
+</svg>
