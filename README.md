@@ -2,43 +2,33 @@
 
 # Drive Failure Prediction
 
-**Which hard drives will fail in the next 30 days?**
-Replace them on schedule instead of after they break.
+**Predicts hard-drive failures 30 days ahead, so drives are replaced before they break.**
 
-[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![DuckDB](https://img.shields.io/badge/DuckDB-SQL-FFF000?style=for-the-badge&logo=duckdb&logoColor=black)](https://duckdb.org/)
-[![Apache Iceberg](https://img.shields.io/badge/Apache_Iceberg-source-4E8EE9?style=for-the-badge&logo=apache&logoColor=white)](https://iceberg.apache.org/)
-[![Apache Parquet](https://img.shields.io/badge/Apache_Parquet-storage-50ABF1?style=for-the-badge&logo=apache&logoColor=white)](https://parquet.apache.org/)
+Oscar Cuevas Martínez · Lorenzo Danese · Davide Ermellino · Archil Nadaraia · Mario Gutiérrez Delgado
 <br>
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-model-F7931E?style=for-the-badge&logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
-[![LightGBM](https://img.shields.io/badge/LightGBM-benchmark-2E7D32?style=for-the-badge)](https://lightgbm.readthedocs.io/)
-[![MLflow](https://img.shields.io/badge/MLflow-tracking-0194E2?style=for-the-badge&logo=mlflow&logoColor=white)](https://mlflow.org/)
-[![pandas](https://img.shields.io/badge/pandas-150458?style=for-the-badge&logo=pandas&logoColor=white)](https://pandas.pydata.org/)
-[![NumPy](https://img.shields.io/badge/NumPy-013243?style=for-the-badge&logo=numpy&logoColor=white)](https://numpy.org/)
-[![Matplotlib](https://img.shields.io/badge/Matplotlib-11557C?style=for-the-badge)](https://matplotlib.org/)
+<sub>Universidad Politécnica de Madrid</sub>
+
+[![Python 3.12](https://img.shields.io/badge/Python_3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/) [![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/) [![Apache Iceberg](https://img.shields.io/badge/Apache_Iceberg-4E8EE9?logo=apache&logoColor=white)](https://iceberg.apache.org/) [![Apache Parquet](https://img.shields.io/badge/Apache_Parquet-50ABF1?logo=apache&logoColor=white)](https://parquet.apache.org/) [![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/) [![LightGBM](https://img.shields.io/badge/LightGBM-2E7D32)](https://lightgbm.readthedocs.io/) [![MLflow](https://img.shields.io/badge/MLflow-0194E2?logo=mlflow&logoColor=white)](https://mlflow.org/)
 <br>
-[![uv](https://img.shields.io/badge/uv-package_manager-DE5FE9?style=for-the-badge&logo=uv&logoColor=white)](https://docs.astral.sh/uv/)
-[![Ruff](https://img.shields.io/badge/Ruff-lint-D7FF64?style=for-the-badge&logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
-[![pytest](https://img.shields.io/badge/pytest-tests-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](https://pytest.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=for-the-badge)](LICENSE)
+[![pandas](https://img.shields.io/badge/pandas-150458?logo=pandas&logoColor=white)](https://pandas.pydata.org/) [![NumPy](https://img.shields.io/badge/NumPy-013243?logo=numpy&logoColor=white)](https://numpy.org/) [![Matplotlib](https://img.shields.io/badge/Matplotlib-11557C)](https://matplotlib.org/) [![uv](https://img.shields.io/badge/uv-DE5FE9?logo=uv&logoColor=white)](https://docs.astral.sh/uv/) [![Ruff](https://img.shields.io/badge/Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/) [![pytest](https://img.shields.io/badge/pytest-0A9EDC?logo=pytest&logoColor=white)](https://pytest.org/) [![License MIT](https://img.shields.io/badge/License_MIT-555555)](LICENSE)
 
-**Oscar Cuevas Martínez · Lorenzo Danese · Davide Ermellino · Archil Nadaraia · Mario Gutiérrez Delgado**
-
-Universidad Politécnica de Madrid
+[Architecture](#architecture) · [Data](#data) · [Results](#results) · [Quick start](#quick-start) · [Documentation](#documentation)
 
 </div>
 
 ---
+
+A DuckDB pipeline turns 240 million daily SMART records from
+[Backblaze](https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data) into
+features. A calibrated model then flags the drives at risk and explains each alert. On 2025
+data it **cuts maintenance cost by 25.5%** compared with replacing drives only after they
+fail. It is built for storage operators who want to plan replacements.
 
 ## Architecture
 
 ![Architecture](docs/figures/readme_architecture.svg)
 
 *Figure 1. Data flow from the public source to explained alerts. Numbers mark the four processing steps.*
-
-Daily SMART telemetry from Backblaze flows through a **medallion pipeline** built in DuckDB
-SQL. A calibrated model then scores every drive every day and raises an alert when the
-risk is high enough to justify a replacement. Each alert comes with an explanation.
 
 ## Data
 
