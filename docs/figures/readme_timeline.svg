@@ -1,85 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 236" width="1240" height="236" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <defs>
-    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-      <rect width="7" height="7" fill="#F1F5F9"/>
-      <line x1="0" y1="0" x2="0" y2="7" stroke="#CBD5E1" stroke-width="3"/>
-    </pattern>
-    <linearGradient id="tTrain" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B78E7"/><stop offset="1" stop-color="#1F55C0"/></linearGradient>
-    <linearGradient id="tVal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E0A526"/><stop offset="1" stop-color="#B9820F"/></linearGradient>
-    <linearGradient id="tTest" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8B5CF6"/><stop offset="1" stop-color="#6D3FD6"/></linearGradient>
-  </defs>
-  <rect x="0" y="0" width="1240" height="236" rx="14" fill="#FFFFFF"/>
-
-  <!-- role labels -->
-  <g font-size="12" font-weight="700" letter-spacing="1.2" fill="#64748B" text-anchor="middle">
-    <text x="273.5" y="52">FIT</text>
-    <text x="534.5" y="52">TUNE &amp; SELECT</text>
-    <text x="882.5" y="52">FINAL TEST · RUN ONCE</text>
-  </g>
-  <g stroke="#CBD5E1" stroke-width="1.5" fill="none">
-    <path d="M101 64 V58 H446 V64"/>
-    <path d="M493 64 V58 H576 V64"/>
-    <path d="M623 64 V58 H1142 V64"/>
-  </g>
-
-  <!-- bars -->
-  <g stroke="#FFFFFF" stroke-width="2">
-    <rect x="56" y="70" width="43.5" height="48" fill="url(#hatch)" rx="6"/>
-    <rect x="99.5" y="70" width="348" height="48" fill="url(#tTrain)"/>
-    <rect x="447.5" y="70" width="43.5" height="48" fill="url(#hatch)"/>
-    <rect x="491" y="70" width="87" height="48" fill="url(#tVal)"/>
-    <rect x="578" y="70" width="43.5" height="48" fill="url(#hatch)"/>
-    <rect x="621.5" y="70" width="522" height="48" fill="url(#tTest)"/>
-    <rect x="1143.5" y="70" width="43.5" height="48" fill="url(#hatch)" rx="6"/>
-  </g>
-
-  <g text-anchor="middle" fill="#FFFFFF">
-    <text x="273.5" y="91" font-size="14" font-weight="700">Train</text>
-    <text x="273.5" y="108" font-size="11.5" fill="#DCE7FD">69M drive-days · 3,281 failures</text>
-    <text x="534.5" y="91" font-size="14" font-weight="700">Validation</text>
-    <text x="534.5" y="108" font-size="11.5" fill="#FDF0C4">680 failures</text>
-    <text x="882.5" y="91" font-size="14" font-weight="700">Test</text>
-    <text x="882.5" y="108" font-size="11.5" fill="#E9DEFE">117M drive-days · 4,306 failures</text>
-  </g>
-
-  <!-- buffer labels -->
-  <g font-size="11" fill="#64748B" text-anchor="middle" font-style="italic">
-    <text x="77.75" y="134">warm-up</text>
-    <text x="469.25" y="134">purge</text>
-    <text x="599.75" y="134">gap</text>
-    <text x="1165.25" y="134">labels</text>
-  </g>
-
-  <!-- axis -->
-  <g stroke="#94A3B8">
-    <line x1="56" y1="150" x2="1187" y2="150" stroke-width="1.2"/>
-    <g stroke-width="1">
-      <line x1="56" y1="150" x2="56" y2="158"/>
-      <line x1="99.5" y1="150" x2="99.5" y2="162" stroke-width="1.6"/>
-      <line x1="143" y1="150" x2="143" y2="155"/><line x1="186.5" y1="150" x2="186.5" y2="155"/>
-      <line x1="230" y1="150" x2="230" y2="155"/><line x1="273.5" y1="150" x2="273.5" y2="155"/>
-      <line x1="317" y1="150" x2="317" y2="155"/><line x1="360.5" y1="150" x2="360.5" y2="155"/>
-      <line x1="404" y1="150" x2="404" y2="155"/><line x1="447.5" y1="150" x2="447.5" y2="155"/>
-      <line x1="491" y1="150" x2="491" y2="155"/><line x1="534.5" y1="150" x2="534.5" y2="155"/>
-      <line x1="578" y1="150" x2="578" y2="155"/>
-      <line x1="621.5" y1="150" x2="621.5" y2="162" stroke-width="1.6"/>
-      <line x1="665" y1="150" x2="665" y2="155"/><line x1="708.5" y1="150" x2="708.5" y2="155"/>
-      <line x1="752" y1="150" x2="752" y2="155"/><line x1="795.5" y1="150" x2="795.5" y2="155"/>
-      <line x1="839" y1="150" x2="839" y2="155"/><line x1="882.5" y1="150" x2="882.5" y2="155"/>
-      <line x1="926" y1="150" x2="926" y2="155"/><line x1="969.5" y1="150" x2="969.5" y2="155"/>
-      <line x1="1013" y1="150" x2="1013" y2="155"/><line x1="1056.5" y1="150" x2="1056.5" y2="155"/>
-      <line x1="1100" y1="150" x2="1100" y2="155"/>
-      <line x1="1143.5" y1="150" x2="1143.5" y2="162" stroke-width="1.6"/>
-      <line x1="1187" y1="150" x2="1187" y2="158"/>
-    </g>
-  </g>
-  <g fill="#334155" text-anchor="middle">
-    <text x="360.5" y="176" font-size="14" font-weight="700">2024</text>
-    <text x="882.5" y="176" font-size="14" font-weight="700">2025</text>
-    <text x="77.75" y="174" font-size="11" fill="#64748B">Dec '23</text>
-    <text x="1165.25" y="174" font-size="11" fill="#64748B">Jan '26</text>
-  </g>
-
-  <!-- footnote -->
-  <text x="56" y="212" font-size="12" fill="#475569"><tspan font-weight="700" fill="#1E293B">Label</tspan> = the drive fails within the next 30 days.   <tspan font-weight="700" fill="#1E293B">Hatched months</tspan> are buffers: features warm up, and no label window crosses into the next split.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 206" width="1240" height="206" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#444444"/></marker>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#FFFFFF"/><line x1="0" y1="0" x2="0" y2="6" stroke="#B5B5B5" stroke-width="1.6"/></pattern></defs>
+<rect width="1240" height="206" fill="#FFFFFF"/>
+<rect x="70.0" y="50" width="42.5" height="46" fill="url(#hatch)" stroke="#FFFFFF" stroke-width="1.5"/>
+<rect x="112.5" y="50" width="340.0" height="46" fill="#0072B2" stroke="#FFFFFF" stroke-width="1.5"/>
+<text x="282.5" y="70" font-size="13.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">Train</text>
+<text x="282.5" y="86" font-size="11" fill="#FFFFFF" text-anchor="middle">69M drive-days · 3,281 failures</text>
+<rect x="452.5" y="50" width="42.5" height="46" fill="url(#hatch)" stroke="#FFFFFF" stroke-width="1.5"/>
+<rect x="495.0" y="50" width="85.0" height="46" fill="#E69F00" stroke="#FFFFFF" stroke-width="1.5"/>
+<text x="537.5" y="70" font-size="13.5" fill="#222222" text-anchor="middle" font-weight="700">Validation</text>
+<text x="537.5" y="86" font-size="11" fill="#222222" text-anchor="middle">680 failures</text>
+<rect x="580.0" y="50" width="42.5" height="46" fill="url(#hatch)" stroke="#FFFFFF" stroke-width="1.5"/>
+<rect x="622.5" y="50" width="510.0" height="46" fill="#009E73" stroke="#FFFFFF" stroke-width="1.5"/>
+<text x="877.5" y="70" font-size="13.5" fill="#222222" text-anchor="middle" font-weight="700">Test</text>
+<text x="877.5" y="86" font-size="11" fill="#222222" text-anchor="middle">117M drive-days · 4,306 failures</text>
+<rect x="1132.5" y="50" width="42.5" height="46" fill="url(#hatch)" stroke="#FFFFFF" stroke-width="1.5"/>
+<rect x="70.0" y="50" width="1105.0" height="46" fill="none" stroke="#9A9A9A"/>
+<path d="M114.5 44 V38 H450.5 V44" fill="none" stroke="#9A9A9A"/>
+<text x="282.5" y="32" font-size="12" fill="#222222" text-anchor="middle">Fit</text>
+<path d="M497.0 44 V38 H578.0 V44" fill="none" stroke="#9A9A9A"/>
+<text x="537.5" y="32" font-size="12" fill="#222222" text-anchor="middle">Tune and select</text>
+<path d="M624.5 44 V38 H1130.5 V44" fill="none" stroke="#9A9A9A"/>
+<text x="877.5" y="32" font-size="12" fill="#222222" text-anchor="middle">Final test, run once</text>
+<text x="91.25" y="111" font-size="10.5" fill="#5F5F5F" text-anchor="middle" font-style="italic">warm-up</text>
+<text x="473.75" y="111" font-size="10.5" fill="#5F5F5F" text-anchor="middle" font-style="italic">purge</text>
+<text x="601.25" y="111" font-size="10.5" fill="#5F5F5F" text-anchor="middle" font-style="italic">gap</text>
+<text x="1153.75" y="111" font-size="10.5" fill="#5F5F5F" text-anchor="middle" font-style="italic">labels only</text>
+<line x1="70.0" y1="126" x2="1175.0" y2="126" stroke="#9A9A9A"/>
+<line x1="70.0" y1="126" x2="70.0" y2="131" stroke="#9A9A9A"/>
+<text x="91.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">D</text>
+<line x1="112.5" y1="126" x2="112.5" y2="136" stroke="#9A9A9A" stroke-width="1.4"/>
+<text x="133.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="155.0" y1="126" x2="155.0" y2="131" stroke="#9A9A9A"/>
+<text x="176.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">F</text>
+<line x1="197.5" y1="126" x2="197.5" y2="131" stroke="#9A9A9A"/>
+<text x="218.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">M</text>
+<line x1="240.0" y1="126" x2="240.0" y2="131" stroke="#9A9A9A"/>
+<text x="261.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">A</text>
+<line x1="282.5" y1="126" x2="282.5" y2="131" stroke="#9A9A9A"/>
+<text x="303.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">M</text>
+<line x1="325.0" y1="126" x2="325.0" y2="131" stroke="#9A9A9A"/>
+<text x="346.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="367.5" y1="126" x2="367.5" y2="131" stroke="#9A9A9A"/>
+<text x="388.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="410.0" y1="126" x2="410.0" y2="131" stroke="#9A9A9A"/>
+<text x="431.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">A</text>
+<line x1="452.5" y1="126" x2="452.5" y2="131" stroke="#9A9A9A"/>
+<text x="473.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">S</text>
+<line x1="495.0" y1="126" x2="495.0" y2="131" stroke="#9A9A9A"/>
+<text x="516.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">O</text>
+<line x1="537.5" y1="126" x2="537.5" y2="131" stroke="#9A9A9A"/>
+<text x="558.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">N</text>
+<line x1="580.0" y1="126" x2="580.0" y2="131" stroke="#9A9A9A"/>
+<text x="601.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">D</text>
+<line x1="622.5" y1="126" x2="622.5" y2="136" stroke="#9A9A9A" stroke-width="1.4"/>
+<text x="643.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="665.0" y1="126" x2="665.0" y2="131" stroke="#9A9A9A"/>
+<text x="686.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">F</text>
+<line x1="707.5" y1="126" x2="707.5" y2="131" stroke="#9A9A9A"/>
+<text x="728.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">M</text>
+<line x1="750.0" y1="126" x2="750.0" y2="131" stroke="#9A9A9A"/>
+<text x="771.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">A</text>
+<line x1="792.5" y1="126" x2="792.5" y2="131" stroke="#9A9A9A"/>
+<text x="813.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">M</text>
+<line x1="835.0" y1="126" x2="835.0" y2="131" stroke="#9A9A9A"/>
+<text x="856.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="877.5" y1="126" x2="877.5" y2="131" stroke="#9A9A9A"/>
+<text x="898.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="920.0" y1="126" x2="920.0" y2="131" stroke="#9A9A9A"/>
+<text x="941.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">A</text>
+<line x1="962.5" y1="126" x2="962.5" y2="131" stroke="#9A9A9A"/>
+<text x="983.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">S</text>
+<line x1="1005.0" y1="126" x2="1005.0" y2="131" stroke="#9A9A9A"/>
+<text x="1026.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">O</text>
+<line x1="1047.5" y1="126" x2="1047.5" y2="131" stroke="#9A9A9A"/>
+<text x="1068.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">N</text>
+<line x1="1090.0" y1="126" x2="1090.0" y2="131" stroke="#9A9A9A"/>
+<text x="1111.25" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">D</text>
+<line x1="1132.5" y1="126" x2="1132.5" y2="136" stroke="#9A9A9A" stroke-width="1.4"/>
+<text x="1153.75" y="141" font-size="10.5" fill="#5F5F5F" text-anchor="middle">J</text>
+<line x1="1175.0" y1="126" x2="1175.0" y2="131" stroke="#9A9A9A"/>
+<text x="91.25" y="160" font-size="12.5" fill="#222222" text-anchor="middle" font-weight="700">2023</text>
+<text x="367.5" y="160" font-size="12.5" fill="#222222" text-anchor="middle" font-weight="700">2024</text>
+<text x="877.5" y="160" font-size="12.5" fill="#222222" text-anchor="middle" font-weight="700">2025</text>
+<text x="1153.75" y="160" font-size="12.5" fill="#222222" text-anchor="middle" font-weight="700">2026</text>
+<text x="70.0" y="184" font-size="11" fill="#5F5F5F" text-anchor="start" font-style="italic">A row is labelled positive if the drive fails within the next 30 days. Hatched months are buffers so that no label window crosses into the next split.</text>
 </svg>

@@ -34,6 +34,8 @@ Universidad Politécnica de Madrid
 
 ![Architecture](docs/figures/readme_architecture.svg)
 
+*Figure 1. Data flow from the public source to explained alerts. Numbers mark the four processing steps.*
+
 Daily SMART telemetry from Backblaze flows through a **medallion pipeline** built in DuckDB
 SQL. A calibrated model then scores every drive every day and raises an alert when the
 risk is high enough to justify a replacement. Each alert comes with an explanation.
@@ -42,12 +44,16 @@ risk is high enough to justify a replacement. Each alert comes with an explanati
 
 ![Data splits](docs/figures/readme_timeline.svg)
 
+*Figure 2. Time-based data splits, December 2023 to January 2026.*
+
 The split is by time, never at random: the model is always tested on data from after the
 period it was trained on.
 
 ## Results
 
 ![Results](docs/figures/readme_results.svg)
+
+*Figure 3. (a) Total cost on 2025 against two baselines. (b) Global drivers of the selected model.*
 
 - **25.5% cheaper** than waiting for drives to fail (95% CI 24.3–26.8%). The model prevents
   38% of failures.
