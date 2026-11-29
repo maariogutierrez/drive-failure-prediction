@@ -1,9 +1,15 @@
 [project]
 name = "drive-failure"
 version = "0.3.0"
-description = "Predicting hard-drive failures 30 days ahead on Backblaze Drive Stats: DuckDB Bronze/Silver/Gold pipeline + cost-aware ML models."
+description = "Predicts hard-drive failures 30 days ahead from Backblaze SMART data, with a DuckDB pipeline and an explainable, cost-aware model."
 readme = "README.md"
-authors = [{ name = "UPM Data Processes - Group 12" }]
+authors = [
+    { name = "Oscar Cuevas Martínez" },
+    { name = "Lorenzo Danese" },
+    { name = "Davide Ermellino" },
+    { name = "Archil Nadaraia" },
+    { name = "Mario Gutiérrez Delgado" },
+]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "duckdb==2.0.1",
